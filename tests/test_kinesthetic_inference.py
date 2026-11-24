@@ -13,7 +13,7 @@ from scipy.spatial.transform import Rotation
 
 from adapter.labels import apply_actions
 from inference.cli import deploy_task, main, policy_settings
-from inference.policies import LeRobotPolicy, action_layout, chunk_length, raw_state, trained_tasks
+from inference.policies import LeRobotPolicy, action_layout, chunk_length, raw_state, state_dims, trained_tasks
 from inference.runtime import check_merge
 
 
@@ -67,9 +67,37 @@ def test_old_relative_vita_schedule_is_unchanged():
     assert not s.get('overrides')
 
 
-@pytest.mark.parametrize('dims, expected', [((17, 7), 'relative'), ((15, 8), 'absolute')])
+@pytest.mark.parametrize(
+    'dims, expected', [((17, 7), 'relative'), ((10, 7), 'relative'), ((1, 7), 'relative'), ((15, 8), 'absolute')]
+)
 def test_layout_detection(dims, expected):
     assert action_layout(config(*dims)) == expected
+
+
+def test_state_dims_from_checkpoint(tmp_path):
+    assert state_dims(tmp_path, config(17, 7)) is None  # full state, no file needed
+    with pytest.raises(ValueError, match='without state_dims.json'):
+        state_dims(tmp_path, config(10, 7))
+    (tmp_path / 'state_dims.json').write_text(json.dumps({'of': 17, 'dims': list(range(10))}))
+    assert state_dims(tmp_path, config(10, 7)) == list(range(10))
+    with pytest.raises(ValueError, match='does not match'):
+        state_dims(tmp_path, config(9, 7))
+    (tmp_path / 'state_dims.json').write_text(json.dumps({'of': 17, 'dims': [17]}))
+    with pytest.raises(ValueError, match='does not match'):
+        state_dims(tmp_path, config(1, 7))
+
+
+@pytest.mark.parametrize('dims', [None, list(range(10)), [9]])
+def test_state_ablation_feeds_the_trained_dims(dims):
+    from adapter.labels import model_state
+
+    policy = SimpleNamespace(_zero_gripper=False, bimanual=False, absolute=False, state_dims=dims)
+    p, q, joints = np.array([0.6, 0.1, 0.05]), np.array([0.0, 0.0, 0.0, 1.0]), np.arange(7.0)
+    out = LeRobotPolicy.state(policy, p, q, 1.0, joints)
+    full = model_state(p, q, 1.0, joints)
+    np.testing.assert_array_equal(out, full if dims is None else full[dims])
+    if dims == [9]:
+        assert out.tolist() == [1.0]  # gripper only
 
 
 def bimanual_settings():
