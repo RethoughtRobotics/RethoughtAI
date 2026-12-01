@@ -91,6 +91,12 @@ topics:
     - /teleop/left/correction_offset
     - /kinesthetic/left/active
     - /kinesthetic/left/offset
+    - /teleop/right/takeover
+    - /teleop/right/steering
+    - /teleop/right/nudging
+    - /teleop/right/correction_offset
+    - /kinesthetic/right/active
+    - /kinesthetic/right/offset
     - /policy/right/chunk
     - /policy/right/engaged
     # Log lines from the robot, teleop and policy nodes (homing, cuff control, errors).
