@@ -261,7 +261,10 @@ def load_config(path):
 
     from lerobot.configs.policies import PreTrainedConfig
 
-    import inference.vita  # noqa: F401  registers the "vita" policy type
+    try:  # a LeRobot with VITA (rethought_lerobot) registers "vita" itself; a second registration fails
+        import lerobot.policies.vita  # noqa: F401
+    except ImportError:
+        import inference.vita  # noqa: F401  registers the "vita" policy type
 
     config = json.loads((path / 'config.json').read_text())
     known = {f.name for f in dataclasses.fields(PreTrainedConfig.get_choice_class(config['type']))} | {'type'}
