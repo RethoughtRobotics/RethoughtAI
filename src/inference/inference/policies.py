@@ -363,8 +363,12 @@ class LeRobotPolicy:
         # Cameras of different shapes, which a policy resizes to one itself (MultiTask DiT's
         # image_resize_shape, by a newer LeRobot): this one requires them equal, so they get that shape
         # here, stretched as the policy would. Equal shapes keep their letterbox (BlueCupToContainer).
+        # A checkpoint trained with image_resize_pad (aspect kept, padded after normalization) gets its
+        # frames at camera size: the policy pads them itself, as in training; a stretch here would show it
+        # shapes it never saw.
         cameras = {tuple(f.shape) for k, f in cfg.input_features.items() if k.startswith('observation.images.')}
-        self.resize = getattr(cfg, 'image_resize_shape', None) if len(cameras) > 1 else None
+        pads = getattr(cfg, 'image_resize_pad', False)
+        self.resize = getattr(cfg, 'image_resize_shape', None) if len(cameras) > 1 and not pads else None
         if self.resize:
             for key, feature in cfg.input_features.items():
                 if key.startswith('observation.images.'):
