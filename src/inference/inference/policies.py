@@ -259,9 +259,13 @@ def load_config(path):
     import tempfile
     import warnings
 
+    import lerobot.policies  # noqa: F401  registers this LeRobot's own policy types
     from lerobot.configs.policies import PreTrainedConfig
 
-    import inference.vita  # noqa: F401  registers the "vita" policy type
+    # Registers the "vita" policy type, unless this LeRobot ships its own (the rethought lerobot fork does):
+    # draccus refuses a second class under one name.
+    if 'vita' not in PreTrainedConfig.get_known_choices():
+        import inference.vita  # noqa: F401
 
     config = json.loads((path / 'config.json').read_text())
     known = {f.name for f in dataclasses.fields(PreTrainedConfig.get_choice_class(config['type']))} | {'type'}
