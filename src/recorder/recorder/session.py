@@ -29,6 +29,13 @@ def make_session_dir(output: str, config_path: Path, name: str | None = None) ->
     A named session that already exists is reused: its new episodes continue the numbering."""
     name = name or 'session_' + datetime.now().strftime('%Y_%m_%d_%H_%M_%S')
     session_dir = Path(output) / name
+    for part in (Path(output), *Path(output).parents):
+        # A link to a drive that is not mounted (recorder/data -> /media/...) makes mkdir fail with a bare
+        # FileExistsError; name the link and its target instead.
+        if part.is_symlink() and not part.exists():
+            raise click.ClickException(
+                f'{part} links to {part.readlink()}, which does not exist: is that drive plugged in and mounted?'
+            )
     session_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(config_path, session_dir / config_path.name)
     return session_dir
