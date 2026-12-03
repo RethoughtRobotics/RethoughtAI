@@ -225,11 +225,31 @@ def action_layout(config):
     )
     if layout == (17, 7):
         return 'relative'
+    if layout[1] == 7 and 1 <= layout[0] < 17:
+        # A state ablation: a subset of the 17-D state, named by the checkpoint's state_dims.json
+        # (state_dims checks it); actions as in the full layout.
+        return 'relative'
     if layout == (15, 8):
         return 'absolute'
     if layout == (28, 14):
         return 'bimanual_absolute'
-    raise ValueError(f'state/action dims {layout}, expected (17, 7), (15, 8) or (28, 14)')
+    raise ValueError(f'state/action dims {layout}, expected (17, 7), (n<17, 7), (15, 8) or (28, 14)')
+
+
+def state_dims(path, config):
+    """For a relative checkpoint, the indices into the 17-D model state it was trained on (written by
+    rethought_lerobot's train.py --state_dims as state_dims.json), or None for the full 17."""
+    n = config['input_features']['observation.state']['shape'][0]
+    file = Path(path) / 'state_dims.json'
+    if not file.exists():
+        if n != 17:
+            raise ValueError(f'{n}-D state without state_dims.json: cannot tell which of the 17 dims it sees')
+        return None
+    spec = json.loads(file.read_text())
+    dims = [int(d) for d in spec['dims']]
+    if spec.get('of') != 17 or len(dims) != n or len(set(dims)) != n or not all(0 <= d < 17 for d in dims):
+        raise ValueError(f'state_dims.json {spec} does not match a {n}-D state cut from the 17-D one')
+    return dims
 
 
 def load_config(path):
@@ -239,9 +259,13 @@ def load_config(path):
     import tempfile
     import warnings
 
+    import lerobot.policies  # noqa: F401  registers this LeRobot's own policy types
     from lerobot.configs.policies import PreTrainedConfig
 
-    import inference.vita  # noqa: F401  registers the "vita" policy type
+    # Registers the "vita" policy type, unless this LeRobot ships its own (the rethought lerobot fork does):
+    # draccus refuses a second class under one name.
+    if 'vita' not in PreTrainedConfig.get_known_choices():
+        import inference.vita  # noqa: F401
 
     config = json.loads((path / 'config.json').read_text())
     known = {f.name for f in dataclasses.fields(PreTrainedConfig.get_choice_class(config['type']))} | {'type'}
@@ -321,9 +345,11 @@ class LeRobotPolicy:
 
         path = model_dir(model, revision)
         cfg = load_config(path)
-        layout = action_layout(json.loads((path / 'config.json').read_text()))
+        config = json.loads((path / 'config.json').read_text())
+        layout = action_layout(config)
         self.bimanual = layout == 'bimanual_absolute'
         self.absolute = layout in ('absolute', 'bimanual_absolute')
+        self.state_dims = state_dims(path, config) if layout == 'relative' else None
         if self.absolute and rtc:
             raise ValueError(
                 f'{cfg.type} predicts absolute goals; RTC continues TCP-relative chunks: '
@@ -337,8 +363,12 @@ class LeRobotPolicy:
         # Cameras of different shapes, which a policy resizes to one itself (MultiTask DiT's
         # image_resize_shape, by a newer LeRobot): this one requires them equal, so they get that shape
         # here, stretched as the policy would. Equal shapes keep their letterbox (BlueCupToContainer).
+        # A checkpoint trained with image_resize_pad (aspect kept, padded after normalization) gets its
+        # frames at camera size: the policy pads them itself, as in training; a stretch here would show it
+        # shapes it never saw.
         cameras = {tuple(f.shape) for k, f in cfg.input_features.items() if k.startswith('observation.images.')}
-        self.resize = getattr(cfg, 'image_resize_shape', None) if len(cameras) > 1 else None
+        pads = getattr(cfg, 'image_resize_pad', False)
+        self.resize = getattr(cfg, 'image_resize_shape', None) if len(cameras) > 1 and not pads else None
         if self.resize:
             for key, feature in cfg.input_features.items():
                 if key.startswith('observation.images.'):
@@ -442,7 +472,9 @@ class LeRobotPolicy:
             return raw_state(tcp_p, tcp_q, gripper, joints)
         from adapter.labels import model_state
 
-        return model_state(tcp_p, tcp_q, gripper, joints)
+        state = model_state(tcp_p, tcp_q, gripper, joints)
+        dims = getattr(self, 'state_dims', None)
+        return state if dims is None else state[dims]
 
     def _batch(self, observation, history=()):
         """The model's input for `observation` (and, for a policy that sees past steps, its `history`
