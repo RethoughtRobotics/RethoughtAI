@@ -35,6 +35,14 @@ IMAGE=rai-serve
 RELAY_SESSION=rai_relay
 
 remote() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "$@"; }
+# copy DIR's contents (or the files named after it, relative to DIR) to DEST on the server, with tar rather than rsync,
+# which a server may lack; DEST is replaced when CLEAN=1
+push() {
+    local dir=$1 dest=$2
+    shift 2
+    tar -C "$dir" --exclude __pycache__ -cf - "${@:-.}" \
+        | remote "${CLEAN:+rm -rf $dest; }mkdir -p $dest && tar -C $dest --no-same-owner -xf -"
+}
 is_docker() { [[ "$DOCKER" == True || "$DOCKER" == true ]]; }
 
 stop_compress() { [[ -f "$MARKER.compress" ]] && kill "$(cat "$MARKER.compress")" 2>/dev/null; rm -f "$MARKER.compress"; }
@@ -78,11 +86,8 @@ PY
 # layers, so only changed source rebuilds). Rootless Docker's host network has no access to the host's loopback, where
 # the tunnel listens, so loopback_relay.py forwards the host's own address to it, for connections from the host only.
 docker_prepare() {
-    rsync -a -e 'ssh -o BatchMode=yes' pyproject.toml uv.lock README.md Dockerfile.serve "$HOST:$REPO/"
-    rsync -a -e 'ssh -o BatchMode=yes' scripts/loopback_relay.py "$HOST:$REPO/scripts/"
-    remote "mkdir -p $REPO/.msgs"
-    rsync -a --delete -e 'ssh -o BatchMode=yes' "$(realpath ../baxter_sdk)/src/baxter_common/baxter_core_msgs/" \
-        "$HOST:$REPO/.msgs/baxter_core_msgs/"
+    push . "$REPO" pyproject.toml uv.lock README.md Dockerfile.serve scripts/loopback_relay.py
+    CLEAN=1 push "$(realpath ../baxter_sdk)/src/baxter_common/baxter_core_msgs" "$REPO/.msgs/baxter_core_msgs"
     echo "Building the $IMAGE image on $HOST (minutes the first time, cached after)..."
     remote "cd $REPO && docker build -q -f Dockerfile.serve --build-context baxter_msgs=.msgs/baxter_core_msgs -t $IMAGE . >/dev/null"
     HOST_IP=$(remote "hostname -I | cut -d' ' -f1")
@@ -108,13 +113,13 @@ up() {
     shift 2
     check_clock
     tunnel
-    is_docker && docker_prepare
     remote "mkdir -p $REPO/configs $MODELS"
-    rsync -a --delete --exclude __pycache__ -e 'ssh -o BatchMode=yes' src/ "$HOST:$REPO/src/"
+    CLEAN=1 push src "$REPO/src"
+    is_docker && docker_prepare  # after the source, which the image is built from
     if [[ -d "$model" ]]; then
         remote_model=$MODELS/$(basename "$(dirname "$model")")/$(basename "$model")
         remote "mkdir -p $remote_model"
-        rsync -a -e 'ssh -o BatchMode=yes' "$model/" "$HOST:$remote_model/"
+        push "$model" "$remote_model"
     fi
     # The server reads each camera as JPEG: raw frames would be about 27 MB/s through the tunnel.
     python3 - "$config" <<'PY' | remote "cat > $served"
