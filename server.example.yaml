@@ -1,0 +1,17 @@
+---
+# The GPU machine for scripts/run_inference --server (scripts/server). Copy to server.yaml (gitignored: it names your
+# machine) and edit; to switch servers, edit server.yaml. The robot computer keeps the runtime and the arm; the server
+# gets the cameras as JPEG through an SSH tunnel and publishes the policy's chunks back.
+host: gpu-server.example.edu  # an SSH destination this computer reaches without a password
+docker: true  # true: serve in the Dockerfile.serve image (the server needs Docker and an NVIDIA driver, no ROS);
+              # false: the server's own ROS 2 Kilted and a checkout with its venv (then set `setup`)
+repo: ~/rethought_ai  # where the source is synced on the server
+models: ~/models  # where local model folders are copied
+gpu: 0
+tunnel_port: 47447  # on the server, forwarded to this computer's Zenoh router (Docker also uses tunnel_port + 1)
+router_port: 7447
+clock_tolerance: 0.05  # s; chunks are stamped on the server and played against this computer's clock
+# hf_home: ~/.cache/huggingface  # docker: the Hugging Face cache mounted into the container (this is the default)
+# setup:  # docker: false only, sourced before `inference serve`
+#   - source /opt/ros/kilted/setup.bash
+#   - source ../baxter_sdk/install/setup.bash

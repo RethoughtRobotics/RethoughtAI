@@ -1,0 +1,37 @@
+# The policy server (`inference serve`) for a GPU machine without ROS 2 Kilted: scripts/server builds and runs it on a
+# host whose hpc/server.yaml entry says `docker: true`. Only Docker and an NVIDIA driver are needed on the host.
+#
+#     docker build -f Dockerfile.serve --build-context baxter_msgs=../baxter_sdk/src/baxter_common/baxter_core_msgs \
+#         -t rai-serve .
+#
+# The server imports Baxter's messages (baxter_core_msgs), so the BaxterSDK package is a second build context.
+FROM ros:kilted-ros-base
+
+# rmw_zenoh: the robot's middleware; moveit_msgs: the chunk type; colcon: builds baxter_core_msgs;
+# libgl1 + libglib2.0-0: OpenCV's shared libraries
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ros-kilted-rmw-zenoh-cpp ros-kilted-moveit-msgs \
+        python3-colcon-common-extensions libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# baxter_msgs is a named build context (--build-context), not a stage
+# hadolint ignore=DL3022
+COPY --from=baxter_msgs . /msgs/src/baxter_core_msgs
+WORKDIR /msgs
+RUN . /opt/ros/kilted/setup.sh \
+    && colcon build --merge-install --install-base /opt/baxter_msgs \
+    && rm -rf /msgs/build /msgs/log /msgs/src
+
+COPY --from=ghcr.io/astral-sh/uv:0.9.28 /uv /usr/local/bin/uv
+# rclpy is built for Kilted's system Python, so the venv uses it, as this project's local venv does
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON=/usr/bin/python3.12 UV_PYTHON_PREFERENCE=only-system
+
+WORKDIR /app
+# dependencies first, so a source change does not re-download torch
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+COPY src ./src
+RUN uv sync --frozen --no-dev
+
+ENV RMW_IMPLEMENTATION=rmw_zenoh_cpp
+ENTRYPOINT ["bash", "-c", "source /opt/ros/kilted/setup.bash && source /opt/baxter_msgs/setup.bash && exec /app/.venv/bin/inference \"$@\"", "--"]
