@@ -91,7 +91,7 @@ def test_the_runtime_plans_as_the_trained_module(model, built, tmp_path, trainab
         assert held and all(any(k.startswith(f'vita.{s}.') for s in SITES[trainable]) for k in held)
     elif trainable in HEADS:
         assert meta['kind'] == trainable and meta['trainable'] == trainable
-        assert adapted(runtime, out) == f"{trainable}: {trainable} head, {meta['hidden']} hidden"
+        assert adapted(runtime, out) == f'{trainable}: {trainable} head, {meta["hidden"]} hidden'
         site = 'vita.residual.' if trainable == 'residual' else 'vita.obs_encoder.head.'
         assert changed(model, policy) == {f'{site}{k}' for k in load_file(str(out / lora.WEIGHTS))}
     else:  # a checkpoint (the runtime's --model) and a weights adapter on the base alike
