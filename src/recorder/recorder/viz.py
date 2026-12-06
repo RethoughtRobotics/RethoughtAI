@@ -12,11 +12,16 @@ def init_rerun() -> None:
 
 def make_viz_node(config: dict):
     from rclpy.node import Node
-    from sensor_msgs.msg import Image, JointState
+    from sensor_msgs.msg import CompressedImage, Image, JointState
 
     node = Node('rai_recorder_viz')
     for img_cfg in config['topics']['images']:
         node.create_subscription(Image, img_cfg['topic'], _image_cb(img_cfg['key']), 100)
+
+    # Viewer-only views of compressed topics (config viz.compressed), e.g. the third_eye raw beside its inpainted
+    # copy. The JPEG/PNG bytes go to Rerun as they are, so nothing is decoded here.
+    for img_cfg in config.get('viz', {}).get('compressed', []):
+        node.create_subscription(CompressedImage, img_cfg['topic'], _compressed_cb(img_cfg['key']), 10)
 
     for state_cfg in config['topics']['state']:
         node.create_subscription(JointState, state_cfg['topic'], _state_cb(state_cfg['key']), 10)
@@ -29,6 +34,14 @@ def _image_cb(key: str):
         img = _to_numpy(msg)
         if img is not None:
             rr.log(key, rr.Image(img))
+
+    return cb
+
+
+def _compressed_cb(key: str):
+    def cb(msg):
+        media_type = 'image/png' if 'png' in msg.format else 'image/jpeg'
+        rr.log(key, rr.EncodedImage(contents=bytes(msg.data), media_type=media_type))
 
     return cb
 
