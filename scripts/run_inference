@@ -17,7 +17,7 @@
 #   --episode N  sim: shadow rollout of recorded episode N (default 4); refused with live cameras
 #   --replay BAG two-arm (*SweepTrash*): serve this kinesthetic recording in place of the network, as the
 #                checkpoint runs (inference serve --replay); scripts/start once the arms are at its start
-#   --server [HOST]  serve the policy on a GPU machine (scripts/server); HOST defaults to hpc/server.yaml's
+#   --server [HOST]  serve the policy on a GPU machine (scripts/server); HOST defaults to server.yaml's
 #   --config F   RethoughtAI config (default: configs/baxter.yaml; *SweepTrash*: baxter_bimanual.yaml)
 #   --device D   torch device (default: cuda)
 #   --list       list the downloaded checkpoints

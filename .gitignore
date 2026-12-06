@@ -64,3 +64,6 @@ hpc/
 # Private pipelines (cluster paths) live in hpc/pipelines; these are symlinks to them
 scripts/pipeline_BlueCupRedKin100.sh
 scripts/push_pusht_to_quest.sh
+
+# The GPU machine for scripts/server: names a private machine (template server.example.yaml)
+server.yaml
