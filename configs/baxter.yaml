@@ -154,6 +154,15 @@ topics:
     - /libsurvive/tf  # VR tracking tree, kept off /tf
     - /libsurvive/tf_static
 
+viz:
+  # Shown in the recorder's Rerun viewer only (what is recorded is set under topics): the third_eye
+  # as the bags store it, beside the inpainting node's output.
+  compressed:
+    - topic: /cameras/third_eye/color/image_raw/compressed
+      key: viz/third_eye/raw
+    - topic: /cameras/third_eye/color/image_raw_inpainted_lamb/compressed
+      key: viz/third_eye/inpainted
+
 trigger:
   type: digital_io
   msg_type: baxter_core_msgs/DigitalIOState
