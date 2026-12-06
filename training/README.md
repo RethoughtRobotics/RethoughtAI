@@ -2,6 +2,24 @@
 
 Train a policy on a dataset made by [`adapter`](../adapter/), then deploy it with [`inference`](../inference/).
 
+## Start here: recipes and their record
+
+```
+training/run.py start training/base.yaml RUN [--set train.vision_encoder=dinov3 ...]   # from scratch
+training/run.py start training/update.yaml RUN [--set extra.weight=4 ...]              # from a model, plus extra data
+training/run.py start ... --smoke      # 20 steps where server.yaml's smoke block says, nothing pushed, no record
+training/run.py finish RUN             # bring the finished record back into git
+```
+
+- `base.yaml`, `update.yaml`: every value you change, with a comment each.
+- `server.yaml` (gitignored, template `../server.example.yaml`), its `training` block: where runs go.
+- `history/RUN/meta.json`: the run's record, committed at start and completed by `finish`: the resolved recipe,
+  the exact `train.py` command, code and dataset versions, server and job, final loss, models. The same file is
+  uploaded next to each model on the Hub, so a model carries its own record. A run is never rebuilt from W&B,
+  logs or a machine's folders.
+
+The rest of this file describes the older per-policy launcher (`train.py`), kept for the policies it covers.
+
 Training runs in a checkout of **rethought-lerobot** (our LeRobot fork) and its `.venv`. This folder holds
 what to run and how: shared tools at the top level, one folder per policy with its config, a launcher
 and notes.

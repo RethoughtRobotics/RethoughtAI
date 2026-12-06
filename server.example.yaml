@@ -15,3 +15,18 @@ clock_tolerance: 0.05  # s; chunks are stamped on the server and played against 
 # setup:  # docker: false only, sourced before `inference serve`
 #   - source /opt/ros/kilted/setup.bash
 #   - source ../baxter_sdk/install/setup.bash
+
+# Training (training/run.py): where runs go. Every key is optional except root; host defaults to the one above.
+# training:
+#   name: gpu-server  # the label a run's public record (meta.json) names: never a path or a private name
+#   host: gpu-server.example.edu
+#   root: ~/rai_train  # code/<commit>, data/, runs/<run>/ (job.sh, meta.json, train.log, output/)
+#   setup:  # shell lines run first in every job: a python with rethought_lerobot's dependencies on PATH, caches
+#     - export PATH=$HOME/rethought-lerobot/.venv/bin:$PATH
+#     - export HF_HOME=$HOME/.cache/huggingface
+#     - export PRIVATE_PATTERN='my-cluster|my-netid'  # a model whose small files match is not pushed
+#  # how a job starts: the default below, or a batch scheduler's submit command ({job}, {log} filled in)
+#   submit: setsid nohup bash {job} > {log} 2>&1 < /dev/null & echo $!
+#   smoke:  # what differs for --smoke runs (20 steps, nothing pushed), e.g. a smaller machine
+#     name: small-gpu
+#     host: small-gpu.example.edu

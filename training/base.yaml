@@ -1,0 +1,34 @@
+---
+# Train a Multi-Task DiT from scratch.
+#   training/run.py start training/base.yaml RUN [--set train.lr=3e-4 ...] [--smoke]
+# Edit the values, or override one with --set; the run's resolved copy is its record
+# (training/history/RUN/meta.json, also uploaded with the model to the Hub as andnetdeboer/RUN).
+# Every key under `train` is a flag of rethought_lerobot tasks/cup_to_container/train.py, given as it is:
+# true is a bare flag, a list gives several values, false or null leaves the flag out.
+
+lerobot_commit: 30b51dd  # rethought_lerobot commit that trains: pushed, and deployed to the server exactly
+dataset: andnetdeboer/SweepCubesKin_measured_lead6_inpainted
+revision: 48d9d90faf16d9cf9fdef6ef44e3bcf89feea721  # the dataset's commit on the Hub
+hub_owner: andnetdeboer  # the model goes public to HUB_OWNER/RUN, its checkpoints to HUB_OWNER/RUN_ckpt
+
+train:
+  policy_type: multi_task_dit
+  actions: raw  # raw: state and actions as stored (bimanual); tcp_relative: the cup tasks
+  vision_encoder: clip  # clip or dinov3: a whole vision recipe (encoder, its lr, image pad and stats)
+  augment: none  # none, or abc: ABC-DiT's colour jitter on every camera
+  augment_geometric: []  # with abc: cameras also rotated and cropped, e.g. [observation.images.third_eye]
+  lr: 1.0e-4  # peak learning rate (the vision encoder trains at the recipe's fraction of it)
+  schedule: wsd  # wsd: warmup, then constant, with decay branches; preset: the policy's cosine
+  decay_at: [15000, 30000]  # steps where a decay branch starts; each is kept as its own model, RUN_dSTEP
+  decay_frac: 0.1  # each branch runs this fraction of its start step
+  decay_shape: linear  # linear or 1-sqrt
+  steps: 30000
+  batch_size: 96
+  seed: 0
+  train_episodes:  # null: every episode not held out; k: only the first k
+  val_episodes: []  # episodes held out for a validation loss
+  save_freq: 5000
+  val_freq: 2000
+  log_freq: 100
+  num_workers: 8
+  wandb_project: rethoughtai-dit-measured

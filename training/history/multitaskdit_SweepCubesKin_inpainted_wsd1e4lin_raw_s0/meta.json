@@ -1,0 +1,47 @@
+{
+  "run": "multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_raw_s0",
+  "recipe": "base.yaml",
+  "backfilled": "2026-12-06: started 2026-12-02 by hand before training/run.py existed; only what the checkpoint files prove is filled in, the rest is null (unknown)",
+  "config": {
+    "lerobot_commit": null,
+    "dataset": "andnetdeboer/SweepCubesKin_measured_lead6_inpainted",
+    "revision": "48d9d90faf16d9cf9fdef6ef44e3bcf89feea721",
+    "hub_owner": "andnetdeboer",
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "raw",
+      "vision_encoder": "clip",
+      "augment": null,
+      "augment_geometric": null,
+      "lr": 0.0001,
+      "schedule": "wsd",
+      "decay_at": [15000, 30000],
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "steps": 30000,
+      "batch_size": 96,
+      "seed": null,
+      "train_episodes": null,
+      "val_episodes": null,
+      "wandb_project": "rethoughtai-dit-measured"
+    }
+  },
+  "evidence": {
+    "lr": "optimizer.pt param groups: 1e-4 and 1e-5 (CLIP at 0.1x); betas 0.95, 0.999; weight decay 0",
+    "schedule": "decayed/checkpoints/016500 and 033000: branches at 15000 and 30000 of 10% of their step; 'lin' in the run name",
+    "steps": "training_step.pt and train_config.json: 30000",
+    "actions": "actions.json in the model; config output 14-D action, 28-D state, 3 cameras",
+    "vision_encoder": "config.json: clip, openai/clip-vit-base-patch16, lr multiplier 0.1, no pad",
+    "batch_size": "the pod's train.sh passes --batch_size 96 to every run"
+  },
+  "command": null,
+  "code": {"rethought_lerobot": null, "rethought_ai": null},
+  "server": "runpod",
+  "job": null,
+  "models": [
+    "andnetdeboer/multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_raw_s0_30000",
+    "andnetdeboer/multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_raw_s0_d16500",
+    "andnetdeboer/multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_raw_s0_d33000"
+  ],
+  "checkpoints": "andnetdeboer/multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_raw_s0_ckpt"
+}
