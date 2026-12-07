@@ -47,5 +47,8 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_dinov3abc_vlr01_s0"
   },
-  "job": "5252869"
+  "job": "5252869",
+  "finished": "2026-12-06T21:00:00-06:00",
+  "exit_code": null,
+  "status": "cancelled while queued, never trained; replaced by the 60k run multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_dinov3abc_vlr01_60k_s0"
 }
