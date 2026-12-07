@@ -48,5 +48,16 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0"
   },
-  "job": "5274435"
+  "job": "5274435",
+  "finished": "2026-12-07T21:57:03+00:00",
+  "exit_code": 0,
+  "final_loss": 0.0037,
+  "training_episodes": 151,
+  "models": [
+    "andnetdeboer/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0",
+    "andnetdeboer/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0_d33000",
+    "andnetdeboer/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0_d66000",
+    "andnetdeboer/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0_d99000"
+  ],
+  "checkpoints": "andnetdeboer/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0_ckpt"
 }
