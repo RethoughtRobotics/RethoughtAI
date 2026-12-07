@@ -102,6 +102,8 @@ def job_script(recipe: dict, run: str, root: str, code: str, setup: list[str], s
         '$RUN_DIR/output',
         '--wandb_name',
         run,
+        '--ckpt_repo_id',
+        f'{recipe["hub_owner"]}/{run}_ckpt',
     ]
     fetch = [(recipe['dataset'], 'dataset', recipe['revision'], data)]
     if 'init_from' in recipe:
