@@ -168,18 +168,24 @@ def model_config(model, revision=None):
     return json.loads(Path(hf_hub_download(model, 'config.json', revision=revision)).read_text())
 
 
-def train_config(model, revision=None):
-    """The checkpoint's train_config.json, or None if it has none."""
+def model_file(model, name, revision=None):
+    """The checkpoint's file `name` (a local directory or a Hub repo at the revision), or None if it has none."""
     if Path(model).is_dir():
-        path = Path(model) / 'train_config.json'
+        path = Path(model) / name
     else:
         from huggingface_hub import hf_hub_download
 
         try:
-            path = Path(hf_hub_download(model, 'train_config.json', revision=revision))
+            path = Path(hf_hub_download(model, name, revision=revision))
         except Exception:
             return None
-    return json.loads(path.read_text()) if path.exists() else None
+    return path if path.exists() else None
+
+
+def train_config(model, revision=None):
+    """The checkpoint's train_config.json, or None if it has none."""
+    path = model_file(model, 'train_config.json', revision)
+    return json.loads(path.read_text()) if path is not None else None
 
 
 def trained_lead(model, revision=None):
@@ -193,8 +199,12 @@ def trained_lead(model, revision=None):
 
 
 def trained_tasks(model, revision=None):
-    """The task prompts of the dataset (at the revision) the checkpoint was trained on, or () if
-    unknown. Language-conditioned policies (SmolVLA, MultiTask DiT) only know these exact strings."""
+    """The task prompts the checkpoint was trained on, or () if unknown: its trained_on.json (the cup
+    task's train.py), else those of its train_config.json's dataset at the revision. Language-conditioned
+    policies (SmolVLA, MultiTask DiT) only know these exact strings."""
+    trained_on = model_file(model, 'trained_on.json', revision)
+    if trained_on is not None:
+        return tuple(json.loads(trained_on.read_text())['tasks'])
     train = train_config(model, revision)
     if not train:
         return ()

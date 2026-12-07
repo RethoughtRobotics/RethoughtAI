@@ -6,7 +6,7 @@
 # Every key under `train` is a flag of rethought_lerobot tasks/cup_to_container/train.py, given as it is:
 # true is a bare flag, a list gives several values, false or null leaves the flag out.
 
-lerobot_commit: 89e1c58  # rethought_lerobot commit that trains: pushed, and deployed to the server exactly
+lerobot_commit: 2c12827b  # rethought_lerobot commit that trains: pushed, and deployed to the server exactly
 dataset: andnetdeboer/SweepCubesKin_measured_lead6_inpainted
 revision: 48d9d90faf16d9cf9fdef6ef44e3bcf89feea721  # the dataset's commit on the Hub
 hub_owner: andnetdeboer  # the model goes public to HUB_OWNER/RUN, its checkpoints to HUB_OWNER/RUN_ckpt
