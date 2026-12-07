@@ -5,7 +5,7 @@
 # Every key under `train` is a flag of rethought_lerobot tasks/cup_to_container/train.py, given as it is:
 # true is a bare flag, a list gives several values, false or null leaves the flag out.
 
-lerobot_commit: 30b51dd  # rethought_lerobot commit that trains: pushed, and deployed to the server exactly
+lerobot_commit: 89e1c58  # rethought_lerobot commit that trains: pushed, and deployed to the server exactly
 init_from: andnetdeboer/multitaskdit_BlueCupRedKin100_measured_lead6_inpainted_v2_all100_s0  # Hub model
 init_revision: main
 dataset: andnetdeboer/BlueCupRedKin100_measured_lead6_inpainted_v2  # the model's own training data

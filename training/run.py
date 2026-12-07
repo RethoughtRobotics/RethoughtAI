@@ -81,15 +81,21 @@ def flags(train: dict) -> list[str]:
 
 
 def job_script(recipe: dict, run: str, root: str, code: str, setup: list[str], smoke: bool) -> tuple[str, str]:
-    """The job's bash script, and its train.py command as recorded (paths as $DATA and $RUN_DIR)."""
+    """The job's bash script, and its train.py command as recorded (paths as $DATA, $LOCAL and $RUN_DIR).
+
+    Datasets are downloaded once into the shared $DATA, then copied to $LOCAL on the node's own disk for the
+    run: training reads every video frame many times, and reading them from a cluster's shared filesystem
+    left the GPU idle (0.08 steps/s, about 1 TB read for a 1 GB dataset).
+    """
     data = f'$DATA/{recipe["dataset"].split("/")[-1]}@{recipe["revision"]}'
+    local = [data]
     command = [
         'python',
         'train.py',
         '--dataset_repo_id',
         recipe['dataset'],
         '--dataset_dir',
-        data,
+        data.replace('$DATA', '$LOCAL'),
         '--video_backend',
         'torchcodec',
         '--output_dir',
@@ -106,11 +112,12 @@ def job_script(recipe: dict, run: str, root: str, code: str, setup: list[str], s
         extra = recipe['extra']
         extra_dir = f'$DATA/{extra["dataset"].split("/")[-1]}@{extra["revision"]}'
         fetch.append((extra['dataset'], 'dataset', extra['revision'], extra_dir))
+        local.append(extra_dir)
         command += [
             '--corrections_repo_id',
             extra['dataset'],
             '--corrections_dir',
-            extra_dir,
+            extra_dir.replace('$DATA', '$LOCAL'),
             '--corrections_weight',
             str(extra['weight']),
         ]
@@ -138,12 +145,16 @@ def job_script(recipe: dict, run: str, root: str, code: str, setup: list[str], s
 # Training job {run}: written by rethought_ai training/run.py; meta.json beside it is its record.
 set -uo pipefail
 {chr(10).join(setup)}
-export RUN_DIR={root}/runs/{run} DATA={root}/data
+export RUN_DIR={root}/runs/{run} DATA={root}/data LOCAL="${{TMPDIR:-/tmp}}/rai_train_{run}"
 export PYTHONPATH={code}/src PYTHONUNBUFFERED=1
 mkdir -p "$DATA"
 cd "$RUN_DIR"
 set -e
 {downloads}
+mkdir -p "$LOCAL"
+trap 'rm -r -- "$LOCAL"' EXIT  # this run's own copy; the download in $DATA stays
+cp -r {' '.join(f'"{d}"' for d in local)} "$LOCAL"/
+echo "Datasets copied to the node's disk: $LOCAL ($(du -sh "$LOCAL" | cut -f1), $(df --output=source "$LOCAL" | tail -1))"
 set +e
 cd {code}/{TASK}
 {' '.join(command)} 2>&1 | tee "$RUN_DIR/train.log"

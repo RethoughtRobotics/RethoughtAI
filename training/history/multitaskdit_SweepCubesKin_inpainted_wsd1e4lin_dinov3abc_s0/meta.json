@@ -46,5 +46,9 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_dinov3abc_s0"
   },
-  "job": "5181310"
+  "job": "5181310",
+  "finished": "2026-12-06T18:46:00-06:00",
+  "exit_code": null,
+  "status": "cancelled at step 700 of 30000; no model pushed",
+  "notes": "Invalid run, do not compare. rethought_lerobot 30b51dd applied --augment abc to uint8 frames and clamped them to [0, 1], so every camera frame was white. It was also data-bound at 0.08 steps/s on the cluster. Both fixed in rethought_lerobot 89e1c58 (GPU augmentation) and this launcher (node-local dataset copy)."
 }
