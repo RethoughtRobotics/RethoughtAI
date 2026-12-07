@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start a training run from a recipe (base.yaml, update.yaml) on the server, and keep its record.
 
-    training/run.py start RECIPE RUN [--set key=value ...] [--smoke]
+    training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke]
     training/run.py finish RUN          copy the finished run's record from the server and commit it
 
 `start` deploys the recipe's rethought_lerobot commit to the server, writes the job there and starts it with
@@ -260,6 +260,10 @@ def start(args) -> None:
     ssh(host, f'mkdir -p {run_dir} && cat > {run_dir}/job.sh', script.encode())
     ssh(host, f'cat > {run_dir}/meta.json', json.dumps(meta, indent=2).encode())
     submit = srv.get('submit', 'setsid nohup bash {job} > {log} 2>&1 < /dev/null & echo $!')
+    if args.time:
+        if '--time=' not in submit:
+            sys.exit("--time: the server's submit command has no --time= to replace")
+        submit = re.sub(r'--time=\S+', f'--time={args.time}', submit)
     job = ssh(host, f'cd {run_dir} && ' + submit.format(job=f'{run_dir}/job.sh', log=f'{run_dir}/job.log'))
     meta['job'] = job.split()[-1] if job else None
     ssh(host, f'cat > {run_dir}/job', f'{meta["job"]}\n'.encode())  # not meta.json: the job may be writing it
@@ -295,6 +299,7 @@ def main() -> None:
     p.add_argument('run')
     p.add_argument('--set', action='append', default=[], help='key=value, dotted keys, value as YAML')
     p.add_argument('--smoke', action='store_true', help="20 steps where server.yaml's smoke block says")
+    p.add_argument('--time', help="the job's time limit (HH:MM:SS) in place of the submit command's, for long runs")
     f = sub.add_parser('finish')
     f.add_argument('run')
     args = parser.parse_args()
