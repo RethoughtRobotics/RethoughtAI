@@ -96,19 +96,34 @@ class RecordingImagesTest(unittest.TestCase):
             'topics': {'images': [{'topic': '/left/image'}, {'topic': '/right/image/compressed'}]},
             'recording': {'image_transport': 'compressed', 'jpeg_quality': 90},
         }
-        with patch('rclpy.node.Node', return_value=fake_node):
+        fake_node.get_name.return_value = 'rai_recorder_compression'
+        fake_node.get_publishers_info_by_topic.return_value = []  # no one else publishes it
+        with patch('rclpy.node.Node', return_value=fake_node), patch('recorder.images.GRACE_S', 0.0):
             self.assertIs(make_compression_node(cfg), fake_node)
+            self.assertEqual(fake_node.create_subscription.call_count, 1)
+            cb = fake_node.create_subscription.call_args.args[2]
+            raw = colour_image()
+            raw.header.stamp.sec, raw.header.stamp.nanosec = 123, 456
+            raw.header.frame_id = 'camera_frame'
+            cb(raw)
         fake_node.create_publisher.assert_called_once_with(CompressedImage, '/left/image/compressed', 1)
-        self.assertEqual(fake_node.create_subscription.call_count, 1)
-        cb = fake_node.create_subscription.call_args.args[2]
-        raw = colour_image()
-        raw.header.stamp.sec, raw.header.stamp.nanosec = 123, 456
-        raw.header.frame_id = 'camera_frame'
-        cb(raw)
         published = fake_node.create_publisher.return_value.publish.call_args.args[0]
         self.assertEqual(published.header, raw.header)
         self.assertEqual(published.format, 'bgra8; jpeg compressed bgr8')
         np.testing.assert_allclose(image_rgb(published)[0, 0], [255, 0, 0], atol=3)
+
+    def test_compression_node_leaves_a_camera_driver_copy_alone(self):
+        fake_node = Mock()
+        fake_node.get_name.return_value = 'rai_recorder_compression'
+        fake_node.get_publishers_info_by_topic.return_value = [Mock(node_name='zed_node')]
+        cfg = {
+            'topics': {'images': [{'topic': '/eye/image_raw'}]},
+            'recording': {'image_transport': 'compressed', 'jpeg_quality': 90},
+        }
+        with patch('rclpy.node.Node', return_value=fake_node), patch('recorder.images.GRACE_S', 0.0):
+            make_compression_node(cfg)
+            fake_node.create_subscription.call_args.args[2](colour_image())
+        fake_node.create_publisher.assert_not_called()
 
     def test_bad_compression_quality_fails_before_node_creation(self):
         with patch('rclpy.node.Node') as node:

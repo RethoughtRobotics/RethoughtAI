@@ -1,6 +1,25 @@
 """Colour image transport for recording; live consumers keep using the raw topics."""
 
+import time
+
 import numpy as np
+
+# A compressed copy is published only when no one else supplies that topic: the ZED driver publishes its own
+# (JPEG quality 95), and baxter_sdk's compress_images.py may run for a rollout. Two copies of each frame doubled
+# every bag and the inpainting node's input. A camera driver always wins; between two compressors the one
+# already publishing keeps on. Discovery takes a moment after start, hence the grace; a driver started later
+# is noticed within RECHECK_S.
+GRACE_S = 1.0
+RECHECK_S = 2.0
+COMPRESSORS = ('rai_recorder_compression', 'compress_images')
+
+
+def should_publish(publisher_nodes: list[str], own_node: str, publishing: bool) -> bool:
+    """Whether this compressor should publish, given the node names publishing its compressed topic."""
+    others = [name for name in publisher_nodes if name != own_node]
+    if any(name not in COMPRESSORS for name in others):
+        return False  # a camera driver publishes it
+    return publishing or not others
 
 
 def compressed_recording(config: dict) -> bool:
@@ -54,13 +73,32 @@ def make_compression_node(config: dict):
     if not 1 <= quality <= 100:
         raise ValueError('recording.jpeg_quality must be between 1 and 100')
     node = Node('rai_recorder_compression')
+    started = time.monotonic()
     for camera in config['topics']['images']:
         topic = camera['topic']
         if topic.endswith('/compressed'):
             continue  # already supplied by an external publisher
-        publisher = node.create_publisher(CompressedImage, recording_topic(config, topic), 1)
+        compressed = recording_topic(config, topic)
+        state = {'publisher': None, 'checked': float('-inf'), 'external': False}
 
-        def on_image(msg, pub=publisher, source=topic):
+        def on_image(msg, state=state, source=topic, compressed=compressed):
+            now = time.monotonic()
+            if now - started < GRACE_S:
+                return
+            if now - state['checked'] >= RECHECK_S:
+                state['checked'] = now
+                nodes = [info.node_name for info in node.get_publishers_info_by_topic(compressed)]
+                publish = should_publish(nodes, node.get_name(), state['publisher'] is not None)
+                if not publish and not state['external']:
+                    node.get_logger().info(f'{compressed} is published by another node: not compressing {source}')
+                if not publish and state['publisher'] is not None:
+                    node.destroy_publisher(state['publisher'])
+                    state['publisher'] = None
+                elif publish and state['publisher'] is None:
+                    state['publisher'] = node.create_publisher(CompressedImage, compressed, 1)
+                state['external'] = not publish
+            if state['publisher'] is None:
+                return
             try:
                 data = jpeg_bytes(msg, quality)
             except (ValueError, RuntimeError) as exc:
@@ -71,7 +109,7 @@ def make_compression_node(config: dict):
             encoding = 'mono8' if msg.encoding == 'mono8' else 'bgr8'
             image.format = f'{msg.encoding}; jpeg compressed {encoding}'
             image.data = data
-            pub.publish(image)
+            state['publisher'].publish(image)
 
         node.create_subscription(Image, topic, on_image, qos_profile_sensor_data)
     return node
