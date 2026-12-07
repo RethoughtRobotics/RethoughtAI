@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 import rosbag2_py
 import yaml
@@ -15,8 +16,8 @@ from sensor_msgs.msg import CompressedImage, Image, JointState
 
 from adapter.lerobot_export import JOINTS, image_rgb, read_frames
 from recorder.cli import all_topics, exclude_topics
-from recorder.images import compressed_recording, jpeg_bytes, make_compression_node, recording_topic
-from recorder.session import EpisodeBag, _setup
+from recorder.images import compressed_recording, recording_topic
+from recorder.session import EpisodeBag, _setup, _warn_unpublished
 
 
 def colour_image(encoding='bgra8', padding=0):
@@ -30,6 +31,20 @@ def colour_image(encoding='bgra8', padding=0):
     width, height = 32, 24
     row = bytes(pixel) * width + bytes(padding)
     return Image(height=height, width=width, encoding=encoding, step=len(row), data=row * height)
+
+
+def jpeg_bytes(msg, quality):
+    """A JPEG of a test Image, as a camera's source publishes it (BGR, alpha dropped, row padding skipped)."""
+    channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4, 'mono8': 1}[msg.encoding]
+    image = np.ndarray(
+        (msg.height, msg.width, channels), np.uint8, buffer=bytes(msg.data), strides=(msg.step, channels, 1)
+    )
+    image = image[..., :3] if channels > 1 else image[..., 0]
+    if msg.encoding.startswith('rgb'):
+        image = image[..., ::-1]
+    ok, data = cv2.imencode('.jpg', np.ascontiguousarray(image), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    assert ok
+    return data.tobytes()
 
 
 class RecordingImagesTest(unittest.TestCase):
@@ -75,61 +90,9 @@ class RecordingImagesTest(unittest.TestCase):
         self.assertEqual(rgb.shape, (24, 32, 3))
         np.testing.assert_allclose(rgb, 128, atol=2)
 
-    def test_unsupported_depth_invalid_stride_quality_and_corrupt_jpeg(self):
-        raw = colour_image()
-        raw.encoding = '16UC1'
-        with self.assertRaises(ValueError):
-            jpeg_bytes(raw, 90)
-        raw = colour_image()
-        raw.step = 1
-        with self.assertRaises(ValueError):
-            jpeg_bytes(raw, 90)
-        for quality in (0, 101):
-            with self.assertRaises(ValueError):
-                jpeg_bytes(colour_image(), quality)
+    def test_corrupt_jpeg(self):
         with self.assertRaises(ValueError):
             image_rgb(CompressedImage(format='jpeg', data=b'not a jpeg'))
-
-    def test_compression_node_preserves_header_and_skips_precompressed(self):
-        fake_node = Mock()
-        cfg = {
-            'topics': {'images': [{'topic': '/left/image'}, {'topic': '/right/image/compressed'}]},
-            'recording': {'image_transport': 'compressed', 'jpeg_quality': 90},
-        }
-        fake_node.get_name.return_value = 'rai_recorder_compression'
-        fake_node.get_publishers_info_by_topic.return_value = []  # no one else publishes it
-        with patch('rclpy.node.Node', return_value=fake_node), patch('recorder.images.GRACE_S', 0.0):
-            self.assertIs(make_compression_node(cfg), fake_node)
-            self.assertEqual(fake_node.create_subscription.call_count, 1)
-            cb = fake_node.create_subscription.call_args.args[2]
-            raw = colour_image()
-            raw.header.stamp.sec, raw.header.stamp.nanosec = 123, 456
-            raw.header.frame_id = 'camera_frame'
-            cb(raw)
-        fake_node.create_publisher.assert_called_once_with(CompressedImage, '/left/image/compressed', 1)
-        published = fake_node.create_publisher.return_value.publish.call_args.args[0]
-        self.assertEqual(published.header, raw.header)
-        self.assertEqual(published.format, 'bgra8; jpeg compressed bgr8')
-        np.testing.assert_allclose(image_rgb(published)[0, 0], [255, 0, 0], atol=3)
-
-    def test_compression_node_leaves_a_camera_driver_copy_alone(self):
-        fake_node = Mock()
-        fake_node.get_name.return_value = 'rai_recorder_compression'
-        fake_node.get_publishers_info_by_topic.return_value = [Mock(node_name='zed_node')]
-        cfg = {
-            'topics': {'images': [{'topic': '/eye/image_raw'}]},
-            'recording': {'image_transport': 'compressed', 'jpeg_quality': 90},
-        }
-        with patch('rclpy.node.Node', return_value=fake_node), patch('recorder.images.GRACE_S', 0.0):
-            make_compression_node(cfg)
-            fake_node.create_subscription.call_args.args[2](colour_image())
-        fake_node.create_publisher.assert_not_called()
-
-    def test_bad_compression_quality_fails_before_node_creation(self):
-        with patch('rclpy.node.Node') as node:
-            with self.assertRaises(ValueError):
-                make_compression_node({'recording': {'jpeg_quality': 101}})
-            node.assert_not_called()
 
     def test_bag_frame_count_uses_compressed_topic(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,20 +112,23 @@ class RecordingImagesTest(unittest.TestCase):
                 bag.frames(recording_topic({'recording': {'image_transport': 'compressed'}}, '/camera/image')), 42
             )
 
-    def test_no_viz_keyboard_still_starts_compressor(self):
+    def test_no_viz_keyboard_still_checks_the_cameras(self):
         cfg = {'topics': {'images': [{'topic': '/camera/image'}]}, 'recording': {'image_transport': 'compressed'}}
         trigger = {'type': 'keyboard', 'record': 'r', 'success': 's', 'discard': 'd'}
-        with (
-            patch('rclpy.init') as init,
-            patch('recorder.images.make_compression_node') as make_node,
-            patch('recorder.session.threading.Thread') as thread,
-        ):
+        with patch('rclpy.init') as init, patch('recorder.session._warn_unpublished') as check:
             started, _, screen = _setup(trigger, cfg, Mock(), Mock(), Mock(), Mock(), False)
-            self.assertTrue(started)
-            self.assertIsNone(screen)
-            init.assert_called_once()
-            make_node.assert_called_once_with(cfg)
-            thread.return_value.start.assert_called_once()
+        self.assertTrue(started)
+        self.assertIsNone(screen)
+        init.assert_called_once()
+        check.assert_called_once_with(['/camera/image/compressed'])
+
+    def test_a_camera_without_publisher_is_named(self):
+        node = Mock()
+        node.count_publishers.side_effect = lambda topic: 1 if topic == '/eye/compressed' else 0
+        with patch('rclpy.create_node', return_value=node), patch('rclpy.spin_once'):
+            missing = _warn_unpublished(['/eye/compressed', '/wrist/compressed'], wait=0.05)
+        self.assertEqual(missing, ['/wrist/compressed'])
+        node.destroy_node.assert_called_once()
 
     def test_export_reads_old_raw_and_new_compressed_mcap(self):
         # Real serialization + rosbag2 MCAP writer/reader, not mocked message payloads.
