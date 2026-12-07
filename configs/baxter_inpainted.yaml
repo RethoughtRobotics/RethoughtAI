@@ -182,10 +182,10 @@ trigger:
 
 recording:
   fps: 30
-  # Raw camera names above remain the live inference/viz inputs. The recorder publishes
-  # and bags JPEG copies on <topic>/compressed; use raw here for lossless source images.
+  # Raw camera names above remain the live inference/viz inputs. The recorder bags each camera's
+  # JPEG copy on <topic>/compressed, published by its source (never by the recorder); raw records
+  # the lossless images instead.
   image_transport: compressed
-  jpeg_quality: 90
 
 # inference: `serve` publishes a policy's chunks; `run` executes them (or a replay) through the
 # arm's teleop like its VR controller (BaxterSDK: scripts/run_teleop.sh --left --policy).

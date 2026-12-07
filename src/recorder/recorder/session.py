@@ -9,7 +9,7 @@ from pathlib import Path
 
 import click
 
-from recorder.images import compressed_recording, recording_topic
+from recorder.images import recording_topic
 
 
 def provenance(*args, timeout=30):
@@ -219,12 +219,32 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             rclpy.shutdown()
 
 
+def _warn_unpublished(topics, wait=3.0):
+    """Name, in red, each camera topic to record that has no publisher after `wait` s of discovery: the
+    recorder never makes images, so a camera or its source (the wrist cameras' correction node) not
+    running would leave every episode without that camera."""
+    import rclpy
+
+    node = rclpy.create_node('rai_recorder_camera_check')
+    try:
+        deadline = time.monotonic() + wait
+        missing = topics
+        while missing and time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.1)
+            missing = [topic for topic in topics if not node.count_publishers(topic)]
+    finally:
+        node.destroy_node()
+    for topic in missing:
+        click.secho(f'No publisher on {topic}: episodes will not have this camera.', fg='red', bold=True)
+    return missing
+
+
 def _setup(trig, config, start_evt, stop_evt, success_evt, discard_evt, viz, session=None):
     """Init trigger backend, ROS2 nodes, and optional viz. Returns (ros_started, trigger, screen)."""
     from recorder.trigger import KeyboardTrigger, RecorderTriggerNode, _spin_node
 
-    compress = compressed_recording(config) and bool(config['topics'].get('images'))
-    needs_ros = trig['type'] == 'digital_io' or viz or compress
+    cameras = [recording_topic(config, image['topic']) for image in config['topics'].get('images', [])]
+    needs_ros = trig['type'] == 'digital_io' or viz or bool(cameras)
     if needs_ros:
         try:
             import rclpy
@@ -232,12 +252,8 @@ def _setup(trig, config, start_evt, stop_evt, success_evt, discard_evt, viz, ses
             raise RuntimeError('rclpy not found - source your ROS2 workspace first.')
         rclpy.init()
 
-    if compress:
-        from recorder.images import make_compression_node
-
-        node = make_compression_node(config)
-        threading.Thread(target=_spin_node, args=(node,), daemon=True).start()
-        click.echo('Recording JPEG images on <camera topic>/compressed (raw live topics unchanged).')
+    if cameras:
+        _warn_unpublished(cameras)
 
     def start_viz():
         from recorder.viz import init_rerun, make_viz_node
