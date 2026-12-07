@@ -1,0 +1,51 @@
+{
+  "run": "multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_dinov3abc_vlr01_s0",
+  "recipe": "base.yaml",
+  "config": {
+    "lerobot_commit": "89e1c58",
+    "dataset": "andnetdeboer/SweepCubesKin_measured_lead6_inpainted",
+    "revision": "48d9d90faf16d9cf9fdef6ef44e3bcf89feea721",
+    "hub_owner": "andnetdeboer",
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "raw",
+      "vision_encoder": "dinov3",
+      "augment": "abc",
+      "augment_geometric": [
+        "observation.images.third_eye"
+      ],
+      "lr": 0.0001,
+      "schedule": "wsd",
+      "decay_at": [
+        15000,
+        30000
+      ],
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "steps": 30000,
+      "batch_size": 96,
+      "seed": 0,
+      "train_episodes": null,
+      "val_episodes": [],
+      "save_freq": 5000,
+      "val_freq": 2000,
+      "log_freq": 100,
+      "num_workers": 8,
+      "wandb_project": "rethoughtai-dit-measured",
+      "vision_lr_multiplier": 0.1
+    }
+  },
+  "command": "python train.py --dataset_repo_id andnetdeboer/SweepCubesKin_measured_lead6_inpainted --dataset_dir $LOCAL/SweepCubesKin_measured_lead6_inpainted@48d9d90faf16d9cf9fdef6ef44e3bcf89feea721 --video_backend torchcodec --output_dir $RUN_DIR/output --wandb_name multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_dinov3abc_vlr01_s0 --policy_type multi_task_dit --actions raw --vision_encoder dinov3 --augment abc --augment_geometric observation.images.third_eye --lr 0.0001 --schedule wsd --decay_at 15000 30000 --decay_frac 0.1 --decay_shape linear --steps 30000 --batch_size 96 --seed 0 --save_freq 5000 --val_freq 2000 --log_freq 100 --num_workers 8 --wandb_project rethoughtai-dit-measured --vision_lr_multiplier 0.1",
+  "code": {
+    "rethought_lerobot": "89e1c58bfe1ac9d9643c022c39e051c1f705256c",
+    "rethought_ai": "cfaa96d7efc4d4f9c4bb875899d302bd7e88e5b5",
+    "recipe_committed": true
+  },
+  "server": "hpc",
+  "submitted": "2026-12-07T02:45:44+00:00",
+  "wandb": {
+    "project": "rethoughtai-dit-measured",
+    "name": "multitaskdit_SweepCubesKin_inpainted_wsd1e4lin_dinov3abc_vlr01_s0"
+  },
+  "job": "5252869"
+}
