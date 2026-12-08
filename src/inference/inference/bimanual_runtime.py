@@ -97,6 +97,14 @@ class BimanualRuntime:
             raise ValueError('deadman button must be nonnegative')
         self.alive = -np.inf if deadman.get('alive') else np.inf
         self.cuffs = {'left': False, 'right': False}
+        # An arm's `offset` (m, base frame) shifts every plan point: the playback servo stops short of a goal the
+        # demonstrator reached by pressing (a brush on the table), so a goal set deeper presses harder.
+        self.offsets = {}
+        for name in self.cuffs:
+            offset = np.asarray(cfg['arms'][name].get('offset', (0.0, 0.0, 0.0)), dtype=float)
+            if offset.shape != (3,) or not np.isfinite(offset).all():
+                raise ValueError(f'{name} offset must be three finite numbers (m)')
+            self.offsets[name] = offset
         self.arms = {}
         for name in self.cuffs:
             topics = {key: cfg['arms'][name].get(key) for key in ('tcp', 'target', 'path', 'trigger', 'home', 'cuff')}
@@ -237,7 +245,9 @@ class BimanualRuntime:
                 if times[:n][-1] < now:
                     return
                 p, q = poses[name]
-                chunks[name] = Chunk(times[:n].copy(), np.array(p[:n]), Rotation.from_quat(q[:n]), None, now)
+                chunks[name] = Chunk(
+                    times[:n].copy(), np.array(p[:n]) + self.offsets[name], Rotation.from_quat(q[:n]), None, now
+                )
         except (ValueError, TypeError, OverflowError):
             return
         # No arm mutates until the entire message, including beyond horizon, validates.
