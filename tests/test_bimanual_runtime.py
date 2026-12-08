@@ -325,9 +325,17 @@ def test_stick_starts_and_stops_both_arms_and_counts_cuffs_as_corrections():
     assert rt.engaged and all(a.engaged for a in rt.arms.values())
     node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
     assert rt.correcting
+    rt.episodes.check(now=1.5)
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
+    node.time += SETTLE + 0.01
+    refresh(node)
+    rt._tick()
+    rt.episodes.check(now=1.9)
+    assert rt.engaged  # back from the correction
+    assert rt.episodes.episode == 1 and rt.episodes.running and rt.episodes.corrections == 1
     rt.episodes.on_stick('south', now=2.0)
     rt.episodes.check(now=3.1)
-    assert not rt.requested
+    assert not rt.requested and not rt.episodes.running and rt.episodes.pending == 1
     rt._tick()
     assert_cleared(rt)
 
