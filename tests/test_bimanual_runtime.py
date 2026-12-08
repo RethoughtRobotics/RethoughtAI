@@ -312,6 +312,26 @@ def test_single_deadman_controls_both_and_ignores_other_controller():
     assert statuses(node) == [False, True, False]
 
 
+def test_stick_starts_and_stops_both_arms_and_counts_cuffs_as_corrections():
+    cfg = deepcopy(CFG)
+    cfg['episodes'] = {'stick': '/stick', 'hold': 1.0, 'topic': '/episode'}
+    rt, node = make_runtime(cfg)
+    rt.episodes.on_stick('north', now=0.0)
+    rt.episodes.check(now=1.1)
+    assert rt.requested
+    node.time += SETTLE + 0.01
+    refresh(node)
+    rt._tick()
+    assert rt.engaged and all(a.engaged for a in rt.arms.values())
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    assert rt.correcting
+    rt.episodes.on_stick('south', now=2.0)
+    rt.episodes.check(now=3.1)
+    assert not rt.requested
+    rt._tick()
+    assert_cleared(rt)
+
+
 def test_deadman_alive_timeout_releases_both():
     cfg = deepcopy(CFG)
     cfg['deadman']['alive'] = '/controller_pose'
