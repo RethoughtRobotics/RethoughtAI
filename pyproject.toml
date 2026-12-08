@@ -37,6 +37,9 @@ packages = [
 
 # CUDA 12.8 torch: runs on NVIDIA driver >= 525; PyPI's CUDA 13 build needs >= 580
 [tool.uv.sources]
+# RethoughtRobotics/lerobot: the fork the policies are trained with (MultiTaskDiT vision encoders other than
+# CLIP, VITA); pinned to the commit the current models were trained on, so serving loads exactly their code
+lerobot = { git = "https://github.com/RethoughtRobotics/lerobot.git", rev = "2c12827be69c493338d4b63a1e86b6f2ac792938" }
 torch = { index = "pytorch-cu128" }
 torchvision = { index = "pytorch-cu128" }
 
