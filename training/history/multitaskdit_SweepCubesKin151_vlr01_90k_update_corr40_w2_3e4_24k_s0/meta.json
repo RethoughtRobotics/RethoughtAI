@@ -50,5 +50,14 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_s0"
   },
-  "job": "5522725"
+  "job": "5522725",
+  "finished": "2026-12-08T16:08:34+00:00",
+  "exit_code": 0,
+  "final_loss": 0.0052,
+  "training_episodes": 151,
+  "models": [
+    "andnetdeboer/multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_s0",
+    "andnetdeboer/multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_s0_d26400"
+  ],
+  "checkpoints": "andnetdeboer/multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_s0_ckpt"
 }
