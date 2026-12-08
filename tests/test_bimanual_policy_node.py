@@ -357,6 +357,17 @@ def test_cuff_blocks_even_if_shared_true_and_release_needs_reengagement(make):
     assert server._step()
 
 
+def test_plan_released_plans_through_release_and_cuffs(make):
+    cfg = deepcopy(CFG)
+    cfg['plan_released'] = True
+    server, node, policy = make(cfg)
+    node.send(CFG['engaged'], Bool(data=False))
+    assert server._step()  # released: still plans
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    refresh(node)
+    assert server._step()  # a correction under way: still plans
+
+
 def test_publication_rechecks_inputs_and_observation_age(make):
     server, node, policy = make()
     policy.hook = lambda: setattr(node, 'time', node.time + STALE + 0.01)
