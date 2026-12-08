@@ -20,7 +20,9 @@ Quaternions are kept sign-continuous within an episode.
 """
 
 import json
+import os
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -231,6 +233,38 @@ def iter_frames(path, arms, cameras, t, gripper=True, capture_time=()):
         k += 1
 
 
+SHARD_DONE = 'done.json'  # written last in an episode's shard: present means the shard is complete
+WATCH_POLL = 10.0  # s between looks for newly recorded episodes
+
+
+def recorded(session):
+    """The session's finished episodes, in order: a bag still being written has no metadata.yaml yet."""
+    episodes = [e for e in Path(session).glob('episode_*') if (e / 'metadata.yaml').exists()]
+    return sorted(episodes, key=lambda d: int(d.name.split('_')[1]))
+
+
+def exported(shards, episode):
+    """The summary of `episode`'s finished shard, or None."""
+    done = Path(shards) / episode.name / SHARD_DONE
+    return json.loads(done.read_text()) if done.exists() else None
+
+
+def _export_shard(episode, shards, repo_id, args):
+    """One episode as its own dataset under `shards`, its summary written last (`SHARD_DONE`)."""
+    import shutil
+
+    root = Path(shards) / episode.name
+    if root.exists():  # an interrupted earlier try
+        shutil.rmtree(root)
+    (item,) = _export_episodes([episode], root=root, log=print, repo_id=f'{repo_id}_{episode.name}', **args)
+    (root / SHARD_DONE).write_text(json.dumps(item))
+    return item
+
+
+def _lower_priority():
+    os.nice(10)  # in watch mode: the robot's own processes on this machine come first
+
+
 def export(
     session,
     repo_id,
@@ -253,6 +287,7 @@ def export(
     capture_time=(),
     speed_to=None,
     speed_max=1.6,
+    watch=False,
 ):
     """Write every episode_* of `session` (in order) as one LeRobot dataset at `root`.
 
@@ -263,24 +298,28 @@ def export(
     moves that far from its first pose (idle_start); None keeps the wait. `trim_still` (distance m,
     angle rad): every still stretch, the start's too, is cut to its first frame (StillRuns).
     Videos are encoded as frames arrive (streaming encoding), not from images written to disk after
-    each episode. `workers` > 1 exports runs of consecutive episodes in parallel processes, each to
-    its own dataset, then joins them in order (LeRobot's aggregate_datasets: videos and data files
-    concatenated, not re-encoded). `intervention` adds each frame's intervention flag (goal labels:
-    the policy rollouts of adapt corrections --whole, labels.Episode.intervention); `plans` the
-    policy's plans as they ran (labels.load_plans), for ttt correction-rows. `speed_to` (m/s, measured
-    labels): each episode is played back sped up toward that median moving TCP speed, by at most
-    `speed_max` (labels.load_measured); each episode's factor is in the summary."""
+    each episode. Each episode is exported as its own dataset (a shard, in `root`.shards), `workers` of
+    them in parallel processes, then the shards are joined in order (LeRobot's aggregate_datasets: videos
+    and data files concatenated, not re-encoded). A shard already finished is reused, so an interrupted
+    export continues where it stopped. With `watch`, episodes are exported as they are recorded, at low
+    priority, until Ctrl+C, which joins those finished; the shards are kept for the next run.
+    `intervention` adds each frame's intervention flag (goal labels: the policy rollouts of adapt
+    corrections --whole, labels.Episode.intervention); `plans` the policy's plans as they ran
+    (labels.load_plans), for ttt correction-rows. `speed_to` (m/s, measured labels): each episode is
+    played back sped up toward that median moving TCP speed, by at most `speed_max`
+    (labels.load_measured); each episode's factor is in the summary."""
     import shutil
+    import time
     from concurrent.futures import ProcessPoolExecutor
+    from contextlib import nullcontext
     from multiprocessing import get_context
+
+    from lerobot.datasets.aggregate import aggregate_datasets
 
     arms = list(arms or [arm])
     if labels == 'goal' and len(arms) > 1:
         raise ValueError('goal labels are per teleop arm: export one arm, or use measured labels')
-    episodes = sorted(Path(session).glob('episode_*'), key=lambda d: int(d.name.split('_')[1]))
-    workers = max(1, min(workers, len(episodes)))
     args = dict(
-        repo_id=repo_id,
         task=task,
         cameras=cameras,
         capture_time=tuple(capture_time),
@@ -297,36 +336,46 @@ def export(
         speed_to=speed_to,
         speed_max=speed_max,
     )
-    if workers == 1:
-        summary = _export_episodes(episodes, root=root, log=log, **args)
-    else:
-        from lerobot.datasets.aggregate import aggregate_datasets
-
-        shards = np.array_split(np.arange(len(episodes)), workers)
-        tmp = Path(str(root) + '.shards')
-        if tmp.exists():
-            shutil.rmtree(tmp)
-        roots = [tmp / f'{i:02d}' for i in range(workers)]
-        log(f'{len(episodes)} episodes in {workers} parallel runs')
-        with ProcessPoolExecutor(workers, mp_context=get_context('spawn')) as pool:
-            jobs = [
-                pool.submit(
-                    _export_episodes,
-                    [episodes[j] for j in shard],
-                    root=r,
-                    log=print,
-                    **{**args, 'repo_id': f'{repo_id}_{i:02d}'},
-                )
-                for i, (shard, r) in enumerate(zip(shards, roots))
-            ]
-            parts = [job.result() for job in jobs]
-        summary = []
-        for part in parts:
-            for item in part:
-                summary.append({**item, 'episode_index': len(summary)})
-                log(f'{item["source"]} -> episode {len(summary) - 1}: {item["frames"]} frames')
-        aggregate_datasets([f'{repo_id}_{i:02d}' for i in range(workers)], repo_id, roots=roots, aggr_root=Path(root))
-        shutil.rmtree(tmp)
+    shards = Path(str(root) + '.shards')
+    shards.mkdir(parents=True, exist_ok=True)
+    one = partial(_export_shard, shards=shards, repo_id=repo_id, args=args)
+    if watch:
+        _lower_priority()
+        log(f'Watching {session}: each episode is exported once recorded; Ctrl+C joins them into {root}')
+    try:
+        with (
+            ProcessPoolExecutor(
+                workers, mp_context=get_context('spawn'), initializer=_lower_priority if watch else None
+            )
+            if workers > 1
+            else nullcontext()
+        ) as pool:
+            while True:
+                todo = [e for e in recorded(session) if exported(shards, e) is None]
+                for e, item in zip(todo, (pool.map if pool else map)(one, todo)):
+                    log(f'{e.name}: {item["frames"]} frames')
+                if not watch:
+                    break
+                time.sleep(WATCH_POLL)
+    except KeyboardInterrupt:
+        if not watch:
+            raise
+        log('Stopped watching; joining the finished episodes')
+    episodes = [e for e in recorded(session) if exported(shards, e) is not None]
+    if not episodes:
+        raise RuntimeError(f'no finished episode in {session}')
+    summary = [{**exported(shards, e), 'episode_index': i} for i, e in enumerate(episodes)]
+    if watch and Path(root).exists():  # a rerun: the dataset is rebuilt from the shards
+        shutil.rmtree(root)
+    aggregate_datasets(
+        [f'{repo_id}_{e.name}' for e in episodes],
+        repo_id,
+        roots=[shards / e.name for e in episodes],
+        aggr_root=Path(root),
+    )
+    if not watch:
+        shutil.rmtree(shards)
+    log(f'{len(episodes)} episodes joined into {root}')
     (Path(root) / 'meta' / 'rethoughtai_sources.json').write_text(
         json.dumps(
             {
