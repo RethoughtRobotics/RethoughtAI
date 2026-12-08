@@ -222,6 +222,24 @@ def test_atomic_chunk_interpolation_and_reference_mapping():
     assert left.ref[0][0] == pytest.approx(0.5)
 
 
+def test_arm_offset_shifts_that_arms_plans_only():
+    cfg = deepcopy(CFG)
+    cfg['arms']['left']['offset'] = [0.0, 0.0, -0.015]
+    rt, node = make_runtime(cfg)
+    engage(rt, node)
+    deliver(node, chunk(node.time))
+    left, right = rt.arms.values()
+    assert np.allclose(left.chunks[0].positions[:, 2], -0.015) and np.allclose(right.chunks[0].positions[:, 2], 0.0)
+    assert np.allclose(left.chunks[0].positions[:, 0], [0.5, 0.52, 0.54, 0.58])
+
+
+def test_arm_offset_must_be_three_finite_numbers():
+    cfg = deepcopy(CFG)
+    cfg['arms']['left']['offset'] = [0.0, -0.015]
+    with pytest.raises(ValueError, match='offset'):
+        make_runtime(cfg)
+
+
 @pytest.mark.parametrize('stale', ['left', 'right'])
 def test_stale_releases_both_same_tick_then_recovers_from_fresh_chunks(stale):
     rt, node = make_runtime()
