@@ -140,6 +140,12 @@ class BimanualRuntime:
             self.episodes = Episodes(self, cfg['episodes'], screen)
 
     @property
+    def episode_active(self):
+        """A run lasts from start to stop (the stick, scripts/start and stop, B): this runtime releases while a
+        cuff is squeezed, and that correction belongs to the run, not to a new one."""
+        return self.requested
+
+    @property
     def correcting(self):
         """Either cuff squeezed: a correction by hand, as Episodes counts them."""
         return any(self.cuffs.values())

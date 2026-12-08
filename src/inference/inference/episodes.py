@@ -80,7 +80,9 @@ class Episodes:
         if self.running and self.screen is not None and int(now - self.started) != self.shown:
             self.shown = int(now - self.started)
             self.screen.elapsed(self.shown)
-        engaged = self.runtime.engaged
+        # An episode runs while the runtime is engaged, or, for a runtime that releases while a cuff is
+        # squeezed (BimanualRuntime), while its run is requested: a correction then stays in the episode.
+        engaged = getattr(self.runtime, 'episode_active', self.runtime.engaged)
         if engaged and not self.running:
             self._began(now)
         elif not engaged and self.running:
