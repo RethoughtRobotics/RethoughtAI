@@ -359,9 +359,12 @@ def test_home_either_arm_resets_shared_policy_without_gripper_write(home_arm):
         arm.trigger = 1.0  # Even inherited trigger state must not leak to ROS.
     node.send(CFG['arms'][home_arm]['home'], Empty())
     assert_cleared(rt)
-    assert rt.requested and statuses(node) == [False, True, False]
+    assert not rt.requested and statuses(node) == [False, True, False]
+    node.time += SETTLE + 0.01
+    refresh(node)
     rt._tick()
-    assert not rt.engaged
+    assert not rt.engaged  # B stops: no restart after homing until engaged again
+    assert request(node, True).success
     node.time += SETTLE + 0.01
     refresh(node)
     rt._tick()
