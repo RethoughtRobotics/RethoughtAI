@@ -58,6 +58,10 @@ class BimanualPolicyNode:
             raise ValueError('bimanual absolute policy with rtc=None required')
         self.fps, self.every = float(cfg['fps']), int(every)
         self.max_tcp_skew = float(cfg.get('max_tcp_skew', MAX_TCP_SKEW))
+        # plan_released: plan on while released and while a cuff is squeezed, so a rollout bag records what the
+        # policy wanted during each correction. The runtime drops chunks while released, so none is played;
+        # each transition still restarts the policy's history.
+        self.plan_released = bool(cfg.get('plan_released', False))
         if not np.isfinite(self.fps) or self.fps <= 0:
             raise ValueError('fps must be finite and positive')
         if self.every < 1 or self.every != every:
@@ -191,9 +195,9 @@ class BimanualPolicyNode:
     def _ready_locked(self, now):
         names = [*self.cameras, 'left_tcp', 'right_tcp', 'joints']
         return (
-            self.engaged
+            (self.engaged or self.plan_released)
             and not self._stop.is_set()
-            and not any(self.cuffs.values())
+            and (self.plan_released or not any(self.cuffs.values()))
             and all(name in self.latest and 0 <= now - self.latest[name][1] <= STALE for name in names)
             and abs(self.latest['left_tcp'][1] - self.latest['right_tcp'][1]) <= self.max_tcp_skew
         )

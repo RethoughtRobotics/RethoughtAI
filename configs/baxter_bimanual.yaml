@@ -47,6 +47,7 @@ inference:
     frame_id: LHR-12D31191
     button: 17
     alive: /vive/right/target
+  plan_released: true  # the server plans on while released and during corrections (recorded, not played)
   episodes:  # the right thumbstick held `hold` s: north start, south stop, east save, west discard (as baxter.yaml)
     stick: /vive/right/thumbstick
     hold: 1.0
