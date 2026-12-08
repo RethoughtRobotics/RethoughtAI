@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start a training run from a recipe (base.yaml, update.yaml) on the server, and keep its record.
 
-    training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke]
+    training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke | --lab] [--gpu N]
     training/run.py finish RUN          copy the finished run's record from the server and commit it
 
 `start` deploys the recipe's rethought_lerobot commit to the server, writes the job there and starts it with
@@ -232,7 +232,9 @@ def start(args) -> None:
     lerobot = git(LEROBOT, 'rev-parse', '--verify', f'{recipe["lerobot_commit"]}^{{commit}}')
     if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
         sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
-    srv = server(args.smoke)
+    srv = server(args.smoke or args.lab)  # --lab: a full run where smoke runs go (the lab machine), recorded as usual
+    if args.gpu is not None:
+        srv = {**srv, 'setup': [*srv.get('setup', []), f'export CUDA_VISIBLE_DEVICES={int(args.gpu)}']}
     host, root = srv['host'], srv['root']
     code = f'{root}/code/{lerobot[:12]}'
     if ssh(host, f'test -d {code} && echo yes || echo no') == 'no':
@@ -280,10 +282,15 @@ def start(args) -> None:
 
 
 def finish(args) -> None:
-    srv = server(False)
     path = HISTORY / args.run / 'meta.json'
     if not path.exists():
         sys.exit(f'no record {path}')
+    lab = server(True)
+    srv = (
+        lab
+        if json.loads(path.read_text()).get('server') == lab.get('name') != server(False).get('name')
+        else server(False)
+    )
     meta = json.loads(ssh(srv['host'], f'cat {srv["root"]}/runs/{args.run}/meta.json'))
     if 'finished' not in meta:
         sys.exit(f'{args.run} has not finished')
@@ -301,6 +308,8 @@ def main() -> None:
     p.add_argument('run')
     p.add_argument('--set', action='append', default=[], help='key=value, dotted keys, value as YAML')
     p.add_argument('--smoke', action='store_true', help="20 steps where server.yaml's smoke block says")
+    p.add_argument('--lab', action='store_true', help='the whole run where smoke runs go (the lab machine), recorded')
+    p.add_argument('--gpu', type=int, help='the GPU index to use there (CUDA_VISIBLE_DEVICES)')
     p.add_argument('--time', help="the job's time limit (HH:MM:SS) in place of the submit command's, for long runs")
     f = sub.add_parser('finish')
     f.add_argument('run')
