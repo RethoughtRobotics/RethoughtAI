@@ -1,0 +1,54 @@
+{
+  "run": "multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_lab_s0",
+  "recipe": "update.yaml",
+  "config": {
+    "lerobot_commit": "2c12827b",
+    "init_from": "andnetdeboer/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0",
+    "init_revision": "main",
+    "dataset": "andnetdeboer/SweepCubesKin151_measured_lead6_inpainted",
+    "revision": "de1046c43cc9b52bd0bedf23bbff0fed31207bd0",
+    "extra": {
+      "dataset": "andnetdeboer/SweepCubesCorrections40_measured_lead6_inpainted",
+      "revision": "92c5cf4ada",
+      "weight": 2
+    },
+    "hub_owner": "andnetdeboer",
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "raw",
+      "steps": 24000,
+      "warmup_steps": 250,
+      "lr": 0.0003,
+      "lora_rank": null,
+      "corrections_skip_before": null,
+      "probe_frames": 512,
+      "batch_size": 96,
+      "seed": 0,
+      "save_freq": 4000,
+      "val_freq": 500,
+      "log_freq": 100,
+      "num_workers": 8,
+      "wandb_project": "rethoughtai-dit-measured",
+      "schedule": "wsd",
+      "decay_at": [
+        24000
+      ],
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "vision_lr_multiplier": 0.1
+    }
+  },
+  "command": "python train.py --dataset_repo_id andnetdeboer/SweepCubesKin151_measured_lead6_inpainted --dataset_dir $LOCAL/SweepCubesKin151_measured_lead6_inpainted@de1046c43cc9b52bd0bedf23bbff0fed31207bd0 --video_backend torchcodec --output_dir $RUN_DIR/output --wandb_name multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_lab_s0 --ckpt_repo_id andnetdeboer/multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_lab_s0_ckpt --init_from $DATA/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_vlr01_90k_s0@main --corrections_repo_id andnetdeboer/SweepCubesCorrections40_measured_lead6_inpainted --corrections_dir $LOCAL/SweepCubesCorrections40_measured_lead6_inpainted@92c5cf4ada --corrections_weight 2 --policy_type multi_task_dit --actions raw --steps 24000 --warmup_steps 250 --lr 0.0003 --probe_frames 512 --batch_size 96 --seed 0 --save_freq 4000 --val_freq 500 --log_freq 100 --num_workers 8 --wandb_project rethoughtai-dit-measured --schedule wsd --decay_at 24000 --decay_frac 0.1 --decay_shape linear --vision_lr_multiplier 0.1",
+  "code": {
+    "rethought_lerobot": "2c12827be69c493338d4b63a1e86b6f2ac792938",
+    "rethought_ai": "8182aca307d1405d5af3e5a951f4894bd506c393",
+    "recipe_committed": true
+  },
+  "server": "lab",
+  "submitted": "2026-12-08T08:44:16+00:00",
+  "wandb": {
+    "project": "rethoughtai-dit-measured",
+    "name": "multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_lab_s0"
+  },
+  "job": "561000"
+}
