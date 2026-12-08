@@ -50,5 +50,10 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_lab_s0"
   },
+  "finished": "2026-12-08T08:46:38+00:00",
+  "exit_code": 1,
+  "final_loss": null,
+  "training_episodes": 151,
+  "models": [],
   "job": "561000"
 }
