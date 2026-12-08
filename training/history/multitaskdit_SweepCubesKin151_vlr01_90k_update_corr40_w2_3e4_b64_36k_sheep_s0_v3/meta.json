@@ -52,10 +52,11 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_lab_s0"
   },
-  "finished": "2026-12-08T08:46:38+00:00",
-  "exit_code": 1,
+  "finished": "2026-12-08T16:30:00+00:00",
+  "exit_code": null,
   "final_loss": null,
   "training_episodes": 151,
   "models": [],
-  "note": "Run on sheep in the rai-serve image (lerobot fork 2c12827b): Quest queued for half a day and lamb was CPU-starved; same recipe as the lab run, pyav video decoding, W&B offline. Batch 64 and 36k steps (the same passes as 96 x 24k): other users hold ~9 GB of each lab GPU, and batch 96 needs ~39 GB. Decay branch also at 18k (10 passes over the corrections), torchcodec with FFmpeg installed in the container, 16 data workers: decoding on the CPU was the bottleneck (0.6 steps/s). Decay branches at 14k (7.7 passes, ready by morning), 18k (10 passes) and 36k (20 passes); each decayed model is pushed as soon as it is saved."
+  "note": "Run on sheep in the rai-serve image (lerobot fork 2c12827b): Quest queued for half a day and lamb was CPU-starved; same recipe as the lab run, pyav video decoding, W&B offline. Batch 64 and 36k steps (the same passes as 96 x 24k): other users hold ~9 GB of each lab GPU, and batch 96 needs ~39 GB. Decay branch also at 18k (10 passes over the corrections), torchcodec with FFmpeg installed in the container, 16 data workers: decoding on the CPU was the bottleneck (0.6 steps/s). Decay branches at 14k (7.7 passes, ready by morning), 18k (10 passes) and 36k (20 passes); each decayed model is pushed as soon as it is saved.",
+  "stopped": "by the user: a duplicate of multitaskdit_SweepCubesKin151_vlr01_90k_update_corr40_w2_3e4_24k_s0, which Quest finished first; no model pushed"
 }
