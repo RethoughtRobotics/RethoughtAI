@@ -47,6 +47,12 @@ inference:
     frame_id: LHR-12D31191
     button: 17
     alive: /vive/right/target
+  episodes:  # the right thumbstick held `hold` s: north start, south stop, east save, west discard (as baxter.yaml)
+    stick: /vive/right/thumbstick
+    hold: 1.0
+    topic: /policy/both/episode  # {"episode": N, "event": ...} into the bag; adapt corrections reads it
+    screen: true  # Baxter's head display, the recorder's session screens
+    session: Policy rollout
   policies:
     vita_bimanual:
       every: 16

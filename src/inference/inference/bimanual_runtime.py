@@ -130,6 +130,19 @@ class BimanualRuntime:
         node.create_service(SetBool, cfg['engage'], self._on_engage)
         node.create_timer(1.0 / float(cfg['publish_rate']), self._tick)
         self._announce()
+        self.episodes = None  # episodes.Episodes: the stick starts, stops and labels runs, as in Runtime
+        if cfg.get('episodes'):
+            from recorder.screen import SessionScreen
+
+            from .episodes import Episodes
+
+            screen = SessionScreen(node, cfg['episodes'].get('session')) if cfg['episodes'].get('screen') else None
+            self.episodes = Episodes(self, cfg['episodes'], screen)
+
+    @property
+    def correcting(self):
+        """Either cuff squeezed: a correction by hand, as Episodes counts them."""
+        return any(self.cuffs.values())
 
     def _now(self):
         sample = self._clock_sample
