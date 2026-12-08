@@ -99,7 +99,10 @@ def adapt(config, sessions, output, hub_repo):
     help='DISTANCE ANGLE (m, deg): cut every still stretch (TCP, goal and gripper unchanged) to its first frame',
 )
 @click.option(
-    '--workers', default=6, show_default=True, help='Episodes exported in parallel processes, then joined in order'
+    '--workers',
+    type=int,
+    default=None,
+    help='Episodes exported in parallel processes, then joined in order [default: 6, with --watch 1]',
 )
 @click.option(
     '--intervention',
@@ -119,6 +122,11 @@ def adapt(config, sessions, output, hub_repo):
     is_flag=True,
     help="Add the policy's plans as they ran (/policy/{arm}/chunk), for ttt correction-rows; goal labels only",
 )
+@click.option(
+    '--watch',
+    is_flag=True,
+    help='Export each episode as soon as it is recorded (low priority, beside the robot); Ctrl+C joins them',
+)
 def lerobot(
     session,
     config,
@@ -136,6 +144,7 @@ def lerobot(
     speed_to,
     speed_max,
     plans,
+    watch,
 ):
     """Convert a teleop session (every episode_*) to a LeRobot v3 dataset on labels.py's actions.
 
@@ -145,6 +154,7 @@ def lerobot(
           --task "Pick up the blue cup and place it in the red container"
       adapt lerobot recorder/data/SweepTrash_Kin --repo-id andnetdeboer/SweepTrash_Kin \\
           --arms left,right --labels measured --no-gripper --task "Sweep the trash into the dustpan and empty it into the bin"
+      adapt lerobot recorder/data/SweepCubesCorrections ... --watch     # while recording; Ctrl+C at the end
     """
     from adapter.lerobot_export import export
 
@@ -158,7 +168,7 @@ def lerobot(
         topic: key for topic, key in cameras.items() if not any(o in topic for o in others)
     }  # unused arms' cameras
     output = output or Path('datasets') / session.name
-    if output.exists():
+    if output.exists() and not watch:
         raise click.UsageError(f'{output} exists; remove it to rebuild the dataset')
     export(
         session,
@@ -173,7 +183,7 @@ def lerobot(
         labels=labels,
         lead=lead,
         gripper=gripper,
-        workers=workers,
+        workers=workers or (1 if watch else 6),
         trim_idle=(trim_idle[0], math.radians(trim_idle[1])) if trim_idle else None,
         trim_still=(trim_still[0], math.radians(trim_still[1])) if trim_still else None,
         intervention=intervention,
@@ -181,6 +191,7 @@ def lerobot(
         capture_time=capture_time,
         speed_to=None if speed_to is None else speed_to / 1000.0,
         speed_max=speed_max,
+        watch=watch,
     )
     click.echo(f'Dataset written to {output}')
 
