@@ -195,7 +195,9 @@ class BimanualRuntime:
         return response
 
     def _on_home(self, msg):
-        # Unlike Runtime._on_home, this never sends a gripper-open command.
+        # B stops, as Runtime._on_home and scripts/stop: engage again (the stick, scripts/start) to start
+        # fresh. Unlike Runtime._on_home, this never sends a gripper-open command.
+        self.requested = False
         self._release(self._now(), reset_settle=True)
 
     def _on_cuff(self, name, msg):
