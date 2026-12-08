@@ -184,3 +184,54 @@ def test_a_handback_without_an_offset_leaves_the_targets():
     p, q = np.ones((2, 3)), np.tile([0.0, 0.0, 0.0, 1.0], (2, 1))
     out_p, out_q = handback_targets(np.zeros(2, bool), p, q, np.zeros((2, 6)))
     assert np.allclose(out_p, p) and np.allclose(out_q, q)
+
+
+def write_two_arm_bag(path, cuffs, events):
+    """A two-arm rollout: each cuff's state at 10 Hz from `cuffs` ({'left': [...], 'right': [...]}, one
+    bool per 0.1 s), a 100 Hz signal, and the stick's `events` ((s, event)) on /policy/both/episode."""
+    writer = rosbag2_py.SequentialWriter()
+    writer.open(rosbag2_py.StorageOptions(uri=str(path), storage_id='mcap'), rosbag2_py.ConverterOptions('', ''))
+    topics = [('/signal', 'std_msgs/msg/Float32'), ('/policy/both/episode', 'std_msgs/msg/String')]
+    topics += [(f'/robot/digital_io/{a}_lower_cuff/state', 'baxter_core_msgs/msg/DigitalIOState') for a in cuffs]
+    for i, (name, kind) in enumerate(topics):
+        writer.create_topic(rosbag2_py.TopicMetadata(i, name, kind, 'cdr'))
+    events = sorted((S + int(s * S), e) for s, e in events)
+    n = len(next(iter(cuffs.values())))
+    for k in range(n * 10):
+        t = S + k * S // 100
+        writer.write('/signal', serialize_message(Float32(data=float(k))), t)
+        while events and events[0][0] <= t:
+            stamp, event = events.pop(0)
+            writer.write('/policy/both/episode', serialize_message(String(data=json.dumps({'event': event}))), stamp)
+        if k % 10 == 0:
+            for a, states in cuffs.items():
+                msg = DigitalIOState(state=int(states[k // 10]))
+                writer.write(f'/robot/digital_io/{a}_lower_cuff/state', serialize_message(msg), t)
+    writer.close()
+
+
+def test_two_arm_rollouts_run_start_to_stop_through_either_cuffs_corrections(tmp_path):
+    # Two runs (1 to 4 s, 5 to 8 s from the bag's start); a right squeeze in the first, a left one in the
+    # second; each squeeze released the runtime, but the run spans it. The first saved, the second discarded.
+    left = [0] * 60 + [1] * 10 + [0] * 20
+    right = [0] * 15 + [1] * 10 + [0] * 65
+    events = [(0.0, 'start'), (3.0, 'stop'), (3.5, 'save'), (4.0, 'start'), (7.0, 'stop'), (7.5, 'discard')]
+    write_two_arm_bag(tmp_path / 'rollout', {'left': left, 'right': right}, events)
+    rows = corrections.extract([tmp_path / 'rollout'], tmp_path / 'session', arm='both', min_duration=0.5, whole=True)
+
+    assert [(r['episode'], r['arm'], r['start_s'], r['duration_s'], r['outcome']) for r in rows] == [
+        ('episode_000', 'both', 0.0, 3.0, 'success'),
+    ]
+    assert rows[0]['corrections'] == [[1.5, 2.5, 'right']]
+
+
+def test_given_runs_replace_a_bags_own_events(tmp_path):
+    left = [0] * 20 + [1] * 10 + [0] * 60
+    write_two_arm_bag(tmp_path / 'rollout', {'left': left, 'right': [0] * 90}, [(0.0, 'start'), (0.5, 'stop')])
+    runs = {str(tmp_path / 'rollout'): [(S + 1 * S, S + 5 * S, 'success')]}
+    rows = corrections.extract(
+        [tmp_path / 'rollout'], tmp_path / 'session', arm='both', min_duration=0.5, whole=True, runs=runs
+    )
+    assert [(r['start_s'], r['duration_s'], r['outcome'], r['corrections']) for r in rows] == [
+        (1.0, 4.0, 'success', [[1.0, 2.0, 'left']])
+    ]
