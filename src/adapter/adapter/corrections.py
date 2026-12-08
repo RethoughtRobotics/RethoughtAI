@@ -14,6 +14,8 @@ a corrector learns to leave alone (export with adapt lerobot --intervention to m
 Its row lists the corrections inside it, in s from the episode's start, and its outcome: the label
 given after it on /policy/{arm}/episode (inference.episodes, the VR stick): a discarded rollout is
 skipped, a saved one is 'success', one never labelled 'unlabelled'.
+With arm 'both' (the two-arm runtime, which releases while a cuff is squeezed), corrections come from
+either arm and a rollout runs from the stick's start to its stop on /policy/both/episode.
 """
 
 import json
@@ -38,6 +40,10 @@ INDEX = 'corrections.json'
 ENGAGED = '/policy/{arm}/engaged'
 EPISODE = '/policy/{arm}/episode'
 OUTCOMES = {'save': 'success', 'discard': 'discard'}
+
+
+def _arms(arm):
+    return ('left', 'right') if arm == 'both' else (arm,)
 
 
 @dataclass(frozen=True)
@@ -70,25 +76,27 @@ def _reader(bag, topics=None):
 
 
 def find(bag, arm='left', min_duration=0.0):
-    """The bag's corrections of `arm`, in time order, at least `min_duration` s long."""
+    """The bag's corrections of `arm` (with 'both', of either arm), in time order, at least `min_duration` s long."""
     reader = _reader(bag)
     types = {t.name: t.type for t in reader.get_all_topics_and_types()}
-    topics = {SOURCES[k][0].format(arm=arm): k for k in SOURCES}
+    topics = {SOURCES[k][0].format(arm=a): (k, a) for k in SOURCES for a in _arms(arm)}
     reader = _reader(bag, [t for t in topics if t in types])
-    samples = {k: ([], []) for k in SOURCES}
+    samples = {source: ([], []) for source in topics.values()}
     while reader.has_next():
         topic, raw, stamp = reader.read_next()
-        kind = topics[topic]
-        times, on = samples[kind]
+        kind, a = topics[topic]
+        times, on = samples[(kind, a)]
         times.append(stamp)
         on.append(bool(getattr(deserialize_message(raw, get_message(types[topic])), SOURCES[kind][1])))
-    found = [Correction(k, arm, a, b) for k, (times, on) in samples.items() if times for a, b in spans(times, on)]
+    found = [Correction(k, a, s, e) for (k, a), (times, on) in samples.items() if times for s, e in spans(times, on)]
     return sorted((c for c in found if c.duration >= min_duration), key=lambda c: c.start_ns)
 
 
 def rollouts(bag, arm='left'):
     """(start, end) ns of each stretch the policy was engaged; one still engaged at the bag's end ends
     there. The topic is published on change only."""
+    if arm == 'both':
+        return _stick_runs(bag)
     topic = ENGAGED.format(arm=arm)
     reader = _reader(bag)
     if topic not in {t.name for t in reader.get_all_topics_and_types()}:
@@ -102,6 +110,29 @@ def rollouts(bag, arm='left'):
     info = rosbag2_py.Info().read_metadata(str(bag), 'mcap')
     end = info.starting_time.nanoseconds + info.duration.nanoseconds
     return spans([*times, end], [*on, False])
+
+
+def _stick_runs(bag):
+    """(start, end) ns of each run on /policy/both/episode, from its start event to its stop; one still
+    running at the bag's end ends there."""
+    topic = EPISODE.format(arm='both')
+    reader = _reader(bag)
+    if topic not in {t.name for t in reader.get_all_topics_and_types()}:
+        return []
+    reader = _reader(bag, [topic])
+    runs, start = [], None
+    while reader.has_next():
+        _, raw, stamp = reader.read_next()
+        event = json.loads(deserialize_message(raw, get_message('std_msgs/msg/String')).data).get('event')
+        if event == 'start' and start is None:
+            start = stamp
+        elif event == 'stop' and start is not None:
+            runs.append((start, stamp))
+            start = None
+    if start is not None:
+        info = rosbag2_py.Info().read_metadata(str(bag), 'mcap')
+        runs.append((start, info.starting_time.nanoseconds + info.duration.nanoseconds))
+    return runs
 
 
 def labels(bag, arm='left'):
@@ -131,10 +162,12 @@ def _episodes(out):
     return sorted(p for p in Path(out).glob('episode_*') if p.is_dir())
 
 
-def extract(bags, out, arm='left', min_duration=2.0, whole=False):
+def extract(bags, out, arm='left', min_duration=2.0, whole=False, runs=None):
     """Cut every correction of `bags` (with `whole`, every policy rollout holding one) into
     out/episode_NNN, numbered on from the last episode already there, and add them to
-    out/corrections.json. Returns the new rows."""
+    out/corrections.json. Returns the new rows. With `whole`, `runs` ({bag: [(start ns, end ns, outcome)]})
+    gives a bag's rollouts and outcomes in place of its own events, e.g. rebuilt from the operator's
+    stick and B presses where the recorded events are wrong."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     index = out / INDEX
@@ -145,17 +178,22 @@ def extract(bags, out, arm='left', min_duration=2.0, whole=False):
         corrections = find(bag, arm, min_duration)
         found, outcomes = corrections, {}
         if whole:
-            runs, marks = rollouts(bag, arm), labels(bag, arm)
-            for i, (a, b) in enumerate(runs):
-                result = outcome((a, b), runs[i + 1][0] if i + 1 < len(runs) else None, marks)
+            given = (runs or {}).get(str(bag))
+            if given is None:
+                spans_, marks = rollouts(bag, arm), labels(bag, arm)
+                given = [
+                    (a, b, outcome((a, b), spans_[i + 1][0] if i + 1 < len(spans_) else None, marks))
+                    for i, (a, b) in enumerate(spans_)
+                ]
+            for a, b, result in given:
                 if result != 'discard' and any(a <= c.start_ns <= b for c in corrections):
                     outcomes[a] = result
-            found = [Correction('rollout', arm, a, b) for a, b in runs if a in outcomes]
+            found = [Correction('rollout', arm, a, b) for a, b, _ in given if a in outcomes]
         if not found:
             continue
         reader = _reader(bag)
         metadata = reader.get_all_topics_and_types()
-        latched = {t.format(arm=arm) for t in LATCHED}
+        latched = {t.format(arm=a) for t in LATCHED for a in _arms(arm)}
         names = [f'episode_{n + i:03d}' for i in range(len(found))]
         n += len(found)
         writers, last = {}, {}  # open episode index: writer; latched topic: (raw, stamp)
@@ -189,6 +227,7 @@ def extract(bags, out, arm='left', min_duration=2.0, whole=False):
             if whole:
                 row['corrections'] = [
                     [round((k.start_ns - c.start_ns) / 1e9, 3), round((min(k.end_ns, c.end_ns) - c.start_ns) / 1e9, 3)]
+                    + ([k.arm] if arm == 'both' else [])
                     for k in corrections
                     if c.start_ns <= k.start_ns <= c.end_ns
                 ]
