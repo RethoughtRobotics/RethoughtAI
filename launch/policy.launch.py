@@ -73,14 +73,41 @@ def processes(context):
         actions.pop(0)
     if episode:
         cameras = [c['topic'] for c in yaml.safe_load(Path(config).read_text())['topics']['images']]
+        # A camera the bag holds only compressed (a robot rollout's wrist cameras) plays as recorded and is
+        # republished raw on the topic the policy reads (image_transport's compressed decoder).
+        recorded = {t['topic_metadata']['name'] for t in bag_topics(episode)}
+        played = []
+        for topic in cameras:
+            if topic in recorded or f'{topic}/compressed' not in recorded:
+                played.append(topic)
+                continue
+            played.append(f'{topic}/compressed')
+            actions.append(
+                ExecuteProcess(
+                    cmd=[
+                        *('ros2', 'run', 'image_transport', 'republish', '--ros-args'),
+                        *('-p', 'in_transport:=compressed', '-p', 'out_transport:=raw'),
+                        *('-r', f'in/compressed:={topic}/compressed', '-r', f'out:={topic}'),
+                    ],
+                    name='decompress',
+                    output='screen',
+                )
+            )
         actions.append(
             ExecuteProcess(
-                cmd=['ros2', 'bag', 'play', episode, '--start-paused', '--topics', *cameras],
+                cmd=['ros2', 'bag', 'play', episode, '--start-paused', '--topics', *played],
                 name='cameras',
                 output='screen',
             )
         )
     return actions
+
+
+def bag_topics(bag):
+    """The topics in a bag directory's metadata.yaml."""
+    return yaml.safe_load((Path(bag) / 'metadata.yaml').read_text())['rosbag2_bagfile_information'][
+        'topics_with_message_count'
+    ]
 
 
 def generate_launch_description():

@@ -59,10 +59,10 @@ class _ArmNode:
 
 
 class _ArmRuntime(Runtime):
-    def __init__(self, owner, cfg, merge):
+    def __init__(self, owner, cfg, merge, start=None):
         self.owner = owner
         self.last_goal = None
-        super().__init__(_ArmNode(owner), cfg, merge=merge)
+        super().__init__(_ArmNode(owner), cfg, merge=merge, start=start)
 
     def _combine(self, t):
         # Coverage is an AND, even if an arm's state accidentally loses a chunk.
@@ -84,7 +84,10 @@ class BimanualRuntime:
     have finite coordinates and unit quaternions, within 1e-5.
     """
 
-    def __init__(self, node, cfg, merge=None):
+    def __init__(self, node, cfg, merge=None, start=None, on_start=None):
+        """`start` ({'left': (p, q), 'right': (p, q)}, a shadow rollout's recorded start): once engaged, both arms
+        move there first (Runtime._approach), then `on_start` runs (e.g. the episode's cameras start playing),
+        and only chunks that arrive after that are played."""
         if cfg.get('arm') != 'both' or set(cfg['arms']) != {'left', 'right'}:
             raise ValueError('bimanual runtime requires arm: both and left/right arms')
         if any(not np.isfinite(float(cfg[key])) or float(cfg[key]) <= 0 for key in ('fps', 'publish_rate')):
@@ -139,7 +142,8 @@ class BimanualRuntime:
         for name in self.cuffs:
             topics = {key: cfg['arms'][name].get(key) for key in ('tcp', 'target', 'path', 'trigger', 'home', 'cuff')}
             arm_cfg = {**cfg, **topics, 'engaged': None, 'episodes': None}
-            self.arms[name] = _ArmRuntime(self, arm_cfg, merge)
+            self.arms[name] = _ArmRuntime(self, arm_cfg, merge, start=(start or {}).get(name))
+        self.on_start = on_start
         self.dt = self.arms['left'].dt
         if any(arm.horizon is not None and arm.horizon < 2 for arm in self.arms.values()):
             raise ValueError('bimanual chunk horizon must contain at least two points')
@@ -264,8 +268,25 @@ class BimanualRuntime:
         if was_engaged:
             self._announce()
 
+    def _approach(self, now):
+        """Both arms toward their start poses; an arm already there holds. Once both are, chunks count again."""
+        for arm in self.arms.values():
+            if arm.start is not None:
+                arm._approach(now)
+            else:
+                p, R = arm.hold
+                arm._publish(p, R.as_quat(), None, engaged=True)
+        if all(arm.start is None for arm in self.arms.values()):
+            self.accept_after = now
+            for arm in self.arms.values():
+                arm.chunks, arm.segment, arm.accept_after = [], None, now
+            if self.on_start is not None:
+                self.on_start()
+
     def _on_chunk(self, msg):
         now = self._now()
+        if any(arm.start is not None for arm in self.arms.values()):
+            return
         if not self.engaged or not self._wanted(now) or not self._tcp_fresh(now) or any(self.cuffs.values()):
             return
         trajectory = msg.multi_dof_joint_trajectory
@@ -347,6 +368,9 @@ class BimanualRuntime:
                 arm.ref = (p, R, arm.frozen[0], Rotation.from_quat(arm.frozen[1]))
                 arm.hold, arm.last_goal = (p, R), (p, R)
             self._announce()
+        if any(arm.start is not None for arm in self.arms.values()):
+            self._approach(now)
+            return
         if not self._covered(now):
             # Stop an already interpolating segment too, for both on this tick.
             for arm in self.arms.values():
