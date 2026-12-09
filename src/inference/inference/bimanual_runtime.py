@@ -19,6 +19,7 @@ from std_msgs.msg import Bool, Empty
 from std_srvs.srv import SetBool
 
 from .runtime import SETTLE, TCP_STALE, Chunk, Runtime
+from .stall_push import StallPush
 
 
 class _SilentPublisher:
@@ -128,6 +129,12 @@ class BimanualRuntime:
                         f'{name} height_corrector must hold increasing z and finite (len(z), steps) offsets'
                     )
                 self.height_correctors[name] = (z, offsets)
+        # An arm's `stall_push` ({cap: m, ramp: s}) pushes its plans down while the arm stalls short of them.
+        self.stall_pushes = {
+            name: StallPush(**cfg['arms'][name]['stall_push'])
+            for name in self.cuffs
+            if cfg['arms'][name].get('stall_push')
+        }
         self.arms = {}
         for name in self.cuffs:
             topics = {key: cfg['arms'][name].get(key) for key in ('tcp', 'target', 'path', 'trigger', 'home', 'cuff')}
@@ -202,6 +209,8 @@ class BimanualRuntime:
             arm.tcp = None  # Invalid input must not refresh the safety gate.
             return
         arm._on_tcp(msg)
+        if name in self.stall_pushes:
+            self.stall_pushes[name].observe(self._now(), p.z)
 
     def _tcp_fresh(self, now):
         return all(arm.tcp is not None and 0 <= now - arm.tcp[2] < TCP_STALE for arm in self.arms.values())
@@ -250,6 +259,8 @@ class BimanualRuntime:
             arm.accept_after, arm.ref, arm.last_goal = np.inf, None, None
             arm.correcting = arm.squeezed = False
             arm.settled = self.settled
+        for push in self.stall_pushes.values():
+            push.reset()
         if was_engaged:
             self._announce()
 
@@ -294,6 +305,8 @@ class BimanualRuntime:
                     z, offsets = self.height_correctors[name]
                     step = np.array([np.interp(arm.tcp[0][2], z, offsets[:, k]) for k in range(offsets.shape[1])])
                     points[:, 2] += step[np.minimum(np.arange(len(points)), len(step) - 1)]
+                if name in self.stall_pushes:
+                    points[:, 2] -= self.stall_pushes[name].update(now, times[:n], points[:, 2])
                 chunks[name] = Chunk(times[:n].copy(), points, Rotation.from_quat(q[:n]), None, now)
         except (ValueError, TypeError, OverflowError):
             return

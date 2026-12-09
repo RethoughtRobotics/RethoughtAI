@@ -258,6 +258,20 @@ def test_height_corrector_adds_per_step_offsets_at_the_arms_height(tmp_path):
     assert np.allclose(right.chunks[0].positions[:, 2], 0.0)
 
 
+def test_stall_push_lowers_a_stalled_arms_plans_and_resets_on_release():
+    cfg = deepcopy(CFG)
+    cfg['arms']['left']['stall_push'] = {'cap': 0.06, 'ramp': 2.0}
+    rt, node = make_runtime(cfg)
+    engage(rt, node)
+    push = rt.stall_pushes['left']
+    push.mode, push.push = 'holding', 0.03  # as built during an earlier stall
+    deliver(node, chunk(node.time))
+    left, right = rt.arms.values()
+    assert np.all(left.chunks[0].positions[:, 2] <= -0.03 + 1e-9) and np.allclose(right.chunks[0].positions[:, 2], 0.0)
+    rt._release(node.time)
+    assert push.push == 0.0 and push.mode == 'idle'
+
+
 def test_height_corrector_table_is_validated(tmp_path):
     np.savez(tmp_path / 'hc.npz', z=np.array([1.0, -1.0]), offsets=np.zeros((2, 3)))
     cfg = deepcopy(CFG)
