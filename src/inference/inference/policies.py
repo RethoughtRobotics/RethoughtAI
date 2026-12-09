@@ -348,6 +348,7 @@ class LeRobotPolicy:
         adapter=None,
         alpha=1.0,
         explore=None,
+        fast=False,
     ):
         import torch
         from lerobot.policies import get_policy_class, make_pre_post_processors
@@ -398,6 +399,14 @@ class LeRobotPolicy:
             self.policy.config.rtc_config = RTCConfig(**rtc)
             self.policy.init_rtc_processor()
         self.policy.to(device).eval()
+        if fast:  # fp16 encoder; the sampler (fp16 denoiser, one CUDA graph) below, after any adapter
+            from inference import fast_dit
+
+            if cfg.type != 'multi_task_dit' or not hasattr(self.policy.objective, 'noise_scheduler'):
+                raise ValueError(f'fast is for diffusion MultiTask DiT checkpoints, not {cfg.type}')
+            if torch.device(device).type != 'cuda':
+                raise ValueError(f'fast needs a CUDA device, not {device}')
+            fast_dit.half_encoder(self.policy.observation_encoder)
         self.z = None  # MultiTask DiT: the observation encoding of the last plan (its denoiser's conditioning)
         if cfg.type == 'multi_task_dit':
             record_encoding(self.policy.observation_encoder, self)
@@ -419,6 +428,7 @@ class LeRobotPolicy:
             if cfg.type != 'vita':
                 raise ValueError(f'exploration is in a VITA latent, not {cfg.type}')
             self.explorer = Explorer(self.policy.vita, **explore)
+        self.sampler = fast_dit.GraphedSampler(self.policy.objective, self.policy.noise_predictor) if fast else None
 
         if (path / 'policy_preprocessor.json').exists():
             overrides = {'device_processor': {'device': device}}
@@ -449,14 +459,21 @@ class LeRobotPolicy:
             k: tuple(f.shape[1:]) for k, f in cfg.input_features.items() if k.startswith('observation.images.')
         }
         self._zero_gripper = False
+        if fast:  # record the sampler's graph now (about 1 s), not in the first plan the robot waits for
+            blank = {k: np.zeros((*shape, 3), np.uint8) for k, shape in self.image_shapes.items()}
+            state = np.zeros(cfg.input_features['observation.state'].shape, np.float32)
+            self({**blank, 'observation.state': state})
+            self.reset()
+            self.z = None
 
     def reset(self):
         self.policy.reset()
         self.pre.reset()
         self.post.reset()
 
-    def _inpainted(self, batch, known, weights):
-        """The DiT's predict_action_chunk with its first len(weights) actions inpainted toward `known`.
+    def _inpainted(self, batch, known=None, weights=()):
+        """The DiT's predict_action_chunk with its first len(weights) actions inpainted toward `known`
+        (without `known`, a plain plan), sampled by the fast sampler when there is one.
         The sample's steps before the first action (its older observations) take the first known value."""
         from lerobot.processor import TransitionKey, create_transition
 
@@ -469,12 +486,16 @@ class LeRobotPolicy:
             if k in policy._queues:
                 batch[k] = torch.stack(list(policy._queues[k]), dim=1)
         start = policy.config.n_obs_steps - 1
-        known = torch.as_tensor(np.asarray(known), dtype=torch.float32, device=self.device)
-        known = self.normalizer(create_transition(action=known))[TransitionKey.ACTION]
-        known = torch.cat([known[:1].expand(start, -1), known])
-        weights = np.r_[np.full(start, weights[0]), weights]
+        if known is not None:
+            known = torch.as_tensor(np.asarray(known), dtype=torch.float32, device=self.device)
+            known = self.normalizer(create_transition(action=known))[TransitionKey.ACTION]
+            known = torch.cat([known[:1].expand(start, -1), known])
+            weights = np.r_[np.full(start, weights[0]), weights]
         conditioning = policy.observation_encoder.encode(batch)
-        x = inpaint.sample(policy.objective, policy.noise_predictor, conditioning, known, weights)
+        if self.sampler is not None:
+            x = self.sampler(conditioning, known, weights)
+        else:
+            x = inpaint.sample(policy.objective, policy.noise_predictor, conditioning, known, weights)
         return x[:, start : start + policy.config.n_action_steps]
 
     def state(self, tcp_p, tcp_q, gripper, joints):
@@ -561,6 +582,8 @@ class LeRobotPolicy:
                 kwargs = {'inference_delay': delay, 'prev_chunk_left_over': prev}
             if prev is not None and not self.rtc:
                 actions = self._inpainted(batch, *prev)
+            elif self.sampler is not None:
+                actions = self._inpainted(batch)
             else:
                 actions = self.policy.predict_action_chunk(batch, **kwargs)
             actions = self.post(actions)[0].float().cpu().numpy().astype(np.float64)

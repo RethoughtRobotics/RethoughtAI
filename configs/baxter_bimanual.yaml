@@ -70,6 +70,8 @@ inference:
       # already leads its labels, so no run-time lead is added.
       every: 20
       merge: {type: latest}
-      overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
+      overrides: {num_inference_steps: 50, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
+      # fast: fp16 encoder, the DDPM loop as one CUDA graph (inference/fast_dit.py): 50 steps in the time 10 took
+      fast: true
       # inpaint: each chunk continues the one playing (inference/inpaint.py), for the teleop's plan input
       inpaint: true
