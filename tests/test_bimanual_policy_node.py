@@ -202,6 +202,30 @@ def test_quaternion_continuity_on_every_tcp_input_without_qy_rule(make):
     np.testing.assert_array_equal(server.latest['right_tcp'][0][1], -q0)
 
 
+def test_quaternion_reference_sets_every_sign_not_the_first_one(make):
+    policy = FakePolicy()
+    policy.quaternion_reference = {'left': [0.0, 0.0, 0.0, 2.0], 'right': [0.0, -1.0, 0.0, 0.0]}
+    server, node, _ = make(policy=policy, ready=False)
+    # The first sign is the reference's side, not whatever arrived first.
+    node.send(CFG['arms']['left']['tcp'], tcp(q=(0, 0, 0, -1)))
+    np.testing.assert_array_equal(server.latest['left_tcp'][0][1], [0, 0, 0, 1])
+    node.send(CFG['arms']['right']['tcp'], tcp(q=(0, 0.6, 0, 0.8)))
+    np.testing.assert_array_equal(server.latest['right_tcp'][0][1], [0, -0.6, 0, -0.8])
+    # A rotation turning steadily past 180 degrees: continuity would carry the sign over to w < 0;
+    # the reference keeps every quaternion on its side.
+    for angle in np.linspace(0.0, 1.8 * np.pi, 19):
+        node.send(CFG['arms']['left']['tcp'], tcp(q=(0, np.sin(angle / 2), 0, np.cos(angle / 2))))
+        assert server.latest['left_tcp'][0][1][3] >= 0
+
+
+@pytest.mark.parametrize('reference', [[0, 0, 0], [0, 0, 0, 0], [0, 0, float('nan'), 1]])
+def test_quaternion_reference_must_be_a_nonzero_quaternion(make, reference):
+    policy = FakePolicy()
+    policy.quaternion_reference = {'left': reference}
+    with pytest.raises(ValueError, match='quaternion reference'):
+        make(policy=policy, ready=False)
+
+
 @pytest.mark.parametrize('arm', ARMS)
 @pytest.mark.parametrize('bad', ['position', 'nonfinite', 'zero', 'nonunit'])
 def test_invalid_tcp_removes_previous_valid_input(make, arm, bad):

@@ -1,8 +1,11 @@
 """Nonblocking, generation-gated inference for absolute, pose-only two-arm policies.
 
 Receive times (ROS clock), not potentially unsynchronized message headers, gate
-freshness and TCP skew. Quaternion hemispheres are tracked on *every* valid TCP
-input, independently for each arm, starting with the first incoming sign.
+freshness and TCP skew. Each arm's TCP quaternion takes the sign on the side of the policy's
+`quaternion_reference` for that arm, the mean of its training states: a quaternion and its negative
+are one rotation, but the model sees them as different inputs, and every training frame lies on the
+mean's side. Without a reference, hemispheres are tracked on *every* valid TCP input, starting with
+the first incoming sign.
 Only the worker calls/reset the model; callbacks never wait for inference.
 
 With `inpaint`, each chunk continues the last one published (inpaint.py): its steps due while it is
@@ -40,6 +43,17 @@ def device_lost(exc):
     CUDA launch failures, illegal memory accesses, ECC errors and the like."""
     text = str(exc)
     return 'CUDA error' in text or 'cudaError' in text or type(exc).__name__ == 'AcceleratorError'
+
+
+def unit_quaternion(q):
+    """q (4,) scaled to unit length, or None for None; a reference must be finite and nonzero."""
+    if q is None:
+        return None
+    q = np.asarray(q, dtype=float).reshape(-1)
+    norm = np.linalg.norm(q)
+    if q.shape != (4,) or not np.isfinite(norm) or norm < 1e-6:
+        raise ValueError('a quaternion reference must be four finite numbers, not all zero')
+    return q / norm
 
 
 class BimanualPolicyNode:
@@ -84,6 +98,8 @@ class BimanualPolicyNode:
         self.joint_names = {arm: [f'{arm}_{j}' for j in JOINTS] for arm in ARMS}
         self.latest = {}
         self.quaternions = {arm: None for arm in ARMS}
+        reference = getattr(policy, 'quaternion_reference', None) or {}
+        self.references = {arm: unit_quaternion(reference.get(arm)) for arm in ARMS}
         self.cuffs = {arm: False for arm in ARMS}
         self.engaged = False
         self.generation = 0
@@ -166,7 +182,7 @@ class BimanualPolicyNode:
                 self.latest.pop(key, None)
                 return
             q /= norm
-            previous = self.quaternions[arm]
+            previous = self.references[arm] if self.references[arm] is not None else self.quaternions[arm]
             if previous is not None and np.dot(previous, q) < 0:
                 q = -q
             self.quaternions[arm] = q.copy()

@@ -434,6 +434,13 @@ class LeRobotPolicy:
             self.pre, self.post = make_pre_post_processors(cfg, dataset_stats=stats)
         # for RTC; GR00T normalizes inside its own packing step
         self.normalizer = next((s for s in self.pre.steps if isinstance(s, NormalizerProcessorStep)), None)
+        # Per arm, the mean of the training states' quaternions: every training frame lies on its side, so the
+        # runtime gives each TCP quaternion that sign (bimanual_policy_node).
+        self.quaternion_reference = None
+        stats = (self.normalizer.stats or {}).get('observation.state', {}) if self.normalizer is not None else {}
+        if self.bimanual and stats.get('mean') is not None:
+            mean = torch.as_tensor(stats['mean']).detach().cpu().double().numpy()
+            self.quaternion_reference = {'left': mean[3:7], 'right': mean[17:21]}
         self.torch, self.device, self.task, self.rtc = torch, torch.device(device), task, rtc
         self.type, self.chunk_size = cfg.type, chunk_length(vars(cfg))
         self.n_obs_steps = cfg.n_obs_steps if cfg.type in OBS_HISTORY else 1
