@@ -21,7 +21,8 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_
 
 WORKDIR /opt/rethought_ai
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project --no-dev --group train && rm -rf /root/.cache/uv
+# --no-cache: the base sets UV_CACHE_DIR to /workspace/.cache/uv, so a cache would stay in the image (9.5 GB)
+RUN uv sync --frozen --no-install-project --no-dev --group train --no-cache
 
 # The fork's training scripts (tasks/, not part of the installed package), at the same commit as its package
 RUN rev=$(sed -n 's/^lerobot = .*rev = "\([0-9a-f]*\)".*/\1/p' pyproject.toml) \
