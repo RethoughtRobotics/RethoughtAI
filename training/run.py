@@ -1,25 +1,33 @@
 #!/usr/bin/env python3
 """Start a training run from a recipe (base.yaml, update.yaml) on the server, and keep its record.
 
-    training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke | --lab] [--gpu N]
+    training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke] [--on NAME] [--gpu N]
     training/run.py finish RUN          copy the finished run's record from the server and commit it
 
-`start` deploys the recipe's rethought_lerobot commit to the server, writes the job there and starts it with
-the server's submit command, then commits training/history/RUN/meta.json: the resolved recipe, the exact
-train.py command, the code and data versions, the server and its job id. The job adds the result (end time,
-exit code, final loss, Hub repos) to its copy of meta.json and uploads that next to every model it pushes, so
-a model on the Hub carries its own record. `finish` brings that completed record back into git.
+One setup everywhere. The code is the rethought_lerobot commit that this repo's pyproject.toml pins (the one
+the policy server loads), and the environment is this repo's uv.lock with its `train` group: `start` builds it
+once per lock on each server (envs/<lock hash>), and every job checks it is unchanged before training. So a
+model trains and serves on the same code and the same libraries, on Quest, the lab machine or a pod.
 
-The server is the `training` block of server.yaml (template server.example.yaml); `smoke` in it overrides
-where --smoke runs (20 steps, nothing pushed, no record). meta.json names no path, only the server's label.
+`start` writes the job on the server and starts it with the server's submit command, then commits
+training/history/RUN/meta.json: the resolved recipe, the exact train.py command, the code, environment and
+data versions, the server and its job id. The job adds the result (end time, exit code, final loss, Hub repos)
+to its copy of meta.json and uploads that next to every model it pushes, so a model on the Hub carries its own
+record. `finish` brings that completed record back into git.
+
+The server is the `training` block of server.yaml (template server.example.yaml); a named block inside it
+overrides it for --on NAME (e.g. lab), and `smoke` for --smoke (20 steps, nothing pushed, no record).
+meta.json names no path, only the server's label.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,13 +45,37 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def server(smoke: bool) -> dict:
-    """The `training` block of server.yaml, with its `smoke` overrides for a smoke run."""
+def server(on: str | None = None) -> dict:
+    """The `training` block of server.yaml, with the overrides of its block named `on` (e.g. smoke, lab)."""
     settings = yaml.safe_load((ROOT / 'server.yaml').read_text())
     training = dict(settings['training'])
     training.setdefault('host', settings['host'])
-    overrides = training.pop('smoke', None) or {}
-    return {**training, **overrides} if smoke else training
+    blocks = {k: training.pop(k) for k in [k for k, v in training.items() if isinstance(v, dict)]}
+    if on is None:
+        return training
+    if on not in blocks:
+        sys.exit(f"server.yaml's training block has no {on!r} block (it has {sorted(blocks)})")
+    return {**training, **blocks[on]}
+
+
+def lerobot_commit() -> str:
+    """The rethought_lerobot commit this repo's pyproject.toml pins: the one code version, served and trained."""
+    return tomllib.loads((ROOT / 'pyproject.toml').read_text())['tool']['uv']['sources']['lerobot']['rev']
+
+
+def environment(srv: dict) -> str:
+    """This repo's committed uv.lock (`train` group) as a virtualenv on the server, built once per lock."""
+    files = ['pyproject.toml', 'uv.lock', 'README.md']
+    if git(ROOT, 'status', '--porcelain', '--', *files):
+        sys.exit('commit pyproject.toml and uv.lock first: a run trains in the committed environment')
+    key = hashlib.sha256(b''.join((ROOT / f).read_bytes() for f in files[:2])).hexdigest()[:12]
+    env, uv = f'{srv.get("envs", srv["root"] + "/envs")}/{key}', srv.get('uv', 'uv')  # envs: where they persist
+    if ssh(srv['host'], f'test -e {env}/.ready && echo yes || echo no') == 'no':
+        print(f'building the environment {key} on {srv["host"]} (minutes, once per lock)')
+        archive = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD', *files], check=True, capture_output=True)
+        ssh(srv['host'], f'rm -rf {env} && mkdir -p {env} && tar -x -C {env}', archive.stdout)
+        ssh(srv['host'], f'cd {env} && {uv} sync --frozen --no-install-project --no-dev --group train && touch .ready')
+    return env
 
 
 def ssh(host: str, command: str, stdin: bytes | None = None) -> str:
@@ -80,7 +112,9 @@ def flags(train: dict) -> list[str]:
     return out
 
 
-def job_script(recipe: dict, run: str, root: str, code: str, setup: list[str], smoke: bool) -> tuple[str, str]:
+def job_script(
+    recipe: dict, run: str, root: str, code: str, env: str, uv: str, setup: list[str], smoke: bool
+) -> tuple[str, str]:
     """The job's bash script, and its train.py command as recorded (paths as $DATA, $LOCAL and $RUN_DIR).
 
     Datasets are downloaded once into the shared $DATA, then copied to $LOCAL on the node's own disk for the
@@ -147,8 +181,12 @@ def job_script(recipe: dict, run: str, root: str, code: str, setup: list[str], s
 # Training job {run}: written by rethought_ai training/run.py; meta.json beside it is its record.
 set -uo pipefail
 {chr(10).join(setup)}
+# The one environment (rethought_ai uv.lock, train group): refuse to train if it no longer matches the lock.
+(cd {env} && {uv} sync --frozen --no-install-project --no-dev --group train --check) || exit 3
+export PATH={env}/.venv/bin:$PATH PYTHONUNBUFFERED=1
+export LD_LIBRARY_PATH={env}/.venv/lib/python3.12/site-packages/nvidia/npp/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}
+python -c "import torch, transformers, lerobot; print('environment:', 'torch', torch.__version__, 'transformers', transformers.__version__)"
 export RUN_DIR={root}/runs/{run} DATA={root}/data LOCAL="${{TMPDIR:-/tmp}}/rai_train_{run}"
-export PYTHONPATH={code}/src PYTHONUNBUFFERED=1
 mkdir -p "$DATA"
 cd "$RUN_DIR"
 set -e
@@ -229,22 +267,23 @@ def start(args) -> None:
         sys.exit(f'unsafe run name {run!r}')
     if not args.smoke and (HISTORY / run).exists():
         sys.exit(f'{HISTORY / run} exists: a run name is used once')
-    lerobot = git(LEROBOT, 'rev-parse', '--verify', f'{recipe["lerobot_commit"]}^{{commit}}')
+    if 'lerobot_commit' in recipe:
+        sys.exit('remove lerobot_commit from the recipe: pyproject.toml pins the one rethought_lerobot commit')
+    lerobot = git(LEROBOT, 'rev-parse', '--verify', f'{lerobot_commit()}^{{commit}}')
     if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
         sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
-    srv = server(args.smoke or args.lab)  # --lab: a full run where smoke runs go (the lab machine), recorded as usual
+    srv = server('smoke' if args.smoke else args.on)
     if args.gpu is not None:
         srv = {**srv, 'setup': [*srv.get('setup', []), f'export CUDA_VISIBLE_DEVICES={int(args.gpu)}']}
     host, root = srv['host'], srv['root']
     code = f'{root}/code/{lerobot[:12]}'
     if ssh(host, f'test -d {code} && echo yes || echo no') == 'no':
-        archive = subprocess.run(
-            ['git', '-C', str(LEROBOT), 'archive', lerobot, 'src', TASK], check=True, capture_output=True
-        ).stdout
-        ssh(host, f'mkdir -p {code}.tmp && tar -x -C {code}.tmp && mv {code}.tmp {code}', archive)
+        archive = subprocess.run(['git', '-C', str(LEROBOT), 'archive', lerobot, TASK], check=True, capture_output=True)
+        ssh(host, f'mkdir -p {code}.tmp && tar -x -C {code}.tmp && mv {code}.tmp {code}', archive.stdout)
+    env = environment(srv)
     if ssh(host, f'test -e {root}/runs/{run} && echo yes || echo no') == 'yes':
         sys.exit(f'{run} already exists on {host}')
-    script, command = job_script(recipe, run, root, code, srv.get('setup', []), args.smoke)
+    script, command = job_script(recipe, run, root, code, env, srv.get('uv', 'uv'), srv.get('setup', []), args.smoke)
     ai_dirty = bool(git(ROOT, 'status', '--porcelain', '--', str(recipe_path)))
     meta = {
         'run': run,
@@ -254,6 +293,7 @@ def start(args) -> None:
         'code': {
             'rethought_lerobot': lerobot,
             'rethought_ai': git(ROOT, 'rev-parse', 'HEAD'),
+            'environment': env.rsplit('/', 1)[-1],  # the uv.lock it trained in (envs/<lock hash>)
             'recipe_committed': not ai_dirty,
         },
         'server': srv.get('name', 'server'),
@@ -285,12 +325,10 @@ def finish(args) -> None:
     path = HISTORY / args.run / 'meta.json'
     if not path.exists():
         sys.exit(f'no record {path}')
-    lab = server(True)
-    srv = (
-        lab
-        if json.loads(path.read_text()).get('server') == lab.get('name') != server(False).get('name')
-        else server(False)
-    )
+    named = json.loads(path.read_text()).get('server')
+    settings = yaml.safe_load((ROOT / 'server.yaml').read_text())['training']
+    on = next((k for k, v in settings.items() if isinstance(v, dict) and v.get('name') == named), None)
+    srv = server(on)
     meta = json.loads(ssh(srv['host'], f'cat {srv["root"]}/runs/{args.run}/meta.json'))
     if 'finished' not in meta:
         sys.exit(f'{args.run} has not finished')
@@ -307,8 +345,8 @@ def main() -> None:
     p.add_argument('recipe')
     p.add_argument('run')
     p.add_argument('--set', action='append', default=[], help='key=value, dotted keys, value as YAML')
-    p.add_argument('--smoke', action='store_true', help="20 steps where server.yaml's smoke block says")
-    p.add_argument('--lab', action='store_true', help='the whole run where smoke runs go (the lab machine), recorded')
+    p.add_argument('--smoke', action='store_true', help="20 steps where server.yaml's smoke block says, no record")
+    p.add_argument('--on', help="a named block of server.yaml's training block (e.g. lab): the whole run there")
     p.add_argument('--gpu', type=int, help='the GPU index to use there (CUDA_VISIBLE_DEVICES)')
     p.add_argument('--time', help="the job's time limit (HH:MM:SS) in place of the submit command's, for long runs")
     f = sub.add_parser('finish')

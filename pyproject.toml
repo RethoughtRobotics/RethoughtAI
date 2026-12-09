@@ -38,8 +38,9 @@ packages = [
 # CUDA 12.8 torch: runs on NVIDIA driver >= 525; PyPI's CUDA 13 build needs >= 580
 [tool.uv.sources]
 # RethoughtRobotics/lerobot: the fork the policies are trained with (MultiTaskDiT vision encoders other than
-# CLIP, VITA); pinned to the commit the current models were trained on, so serving loads exactly their code
-lerobot = { git = "https://github.com/RethoughtRobotics/lerobot.git", rev = "2c12827be69c493338d4b63a1e86b6f2ac792938" }
+# CLIP, VITA). This pin is the one source of truth for the lerobot code: serving loads it, and training/run.py
+# trains with the same commit's training task, in the environment this lock builds (the train group).
+lerobot = { git = "https://github.com/RethoughtRobotics/lerobot.git", rev = "8acdcd632043e794bb729bd7cc627962e00c793b" }
 torch = { index = "pytorch-cu128" }
 torchvision = { index = "pytorch-cu128" }
 
@@ -49,6 +50,12 @@ url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 [dependency-groups]
+# Training (training/run.py) on every machine: Quest, the lab machine, RunPod. With the default packages,
+# exactly the environment the policy server runs, so a model trains and serves on the same libraries.
+train = [
+    "wandb>=0.21",
+    "nvidia-npp-cu12 ; sys_platform == 'linux'",  # torchcodec links libnppicc.so.12; CUDA 13 hosts (RunPod) lack it
+]
 dev = [
     "matplotlib>=3.11.2",
     "pytest>=9.1.1",
