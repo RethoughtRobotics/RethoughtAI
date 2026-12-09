@@ -32,9 +32,9 @@ inference:
       trigger: /policy/left/trigger  # interface only: no gripper commands published
       home: /vive/right/b_button
       cuff: /robot/digital_io/left_lower_cuff/state
-      # brush arm: plans 15 mm lower, so it presses on the table as the demonstrator did (the servo stops short of a
-      # goal below the surface; at the stall the arm sat 13 mm above its plans, the demos 2.7 cm deeper)
-      offset: [0.0, 0.0, -0.015]
+      # brush arm: plans 35 mm lower, so it presses on the table as the demonstrator did (the servo stops short of a
+      # goal below the surface)
+      offset: [0.0, 0.0, -0.035]
     right:
       tcp: /teleop/right/tcp
       target: /policy/right/target
