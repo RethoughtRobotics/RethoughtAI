@@ -8,6 +8,22 @@ TOPIC = '/robot/xdisplay'
 FONTS = Path('/usr/share/fonts/truetype/liberation')
 
 
+def fit_text(draw, text, font, width, height, largest=96, smallest=20):
+    """(lines, size): `text` wrapped at spaces at the largest font size (`font(px)`) whose lines all fit `width`
+    and stack (1.1 x size each) within `height`; at `smallest`, the words that still overflow are cut short."""
+    for size in range(largest, smallest - 1, -2):
+        f, lines = font(size), []
+        for word in text.split():
+            if lines and draw.textlength(f'{lines[-1]} {word}', font=f) <= width:
+                lines[-1] = f'{lines[-1]} {word}'
+            else:
+                lines.append(word)
+        fits = all(draw.textlength(line, font=f) <= width for line in lines)
+        if fits and len(lines) * int(size * 1.1) <= height:
+            return lines, size
+    return lines[: max(1, height // int(smallest * 1.1))], smallest
+
+
 class BaxterScreen:
     """Image screens from assets/ (trigger.screen: true)."""
 
@@ -108,8 +124,12 @@ class SessionScreen(BaxterScreen):
 
         img = Image.new('RGB', self.SIZE, 'white')
         d = ImageDraw.Draw(img)
-        d.text((60, 50), self.session, fill='black', font=font(True, 96))
-        d.text((60, 160), f'Episode {self.episode:03d}', fill=self.GREY, font=font(True, 64))
+        # The session's name is its prompt (underscores for spaces): the largest size, up to 96 px, at which it
+        # fits the screen's width in the title's 110 px, wrapped at spaces, so a long prompt is never cut off.
+        lines, size = fit_text(d, self.session.replace('_', ' '), lambda px: font(True, px), self.SIZE[0] - 120, 110)
+        for i, line in enumerate(lines):
+            d.text((60, 50 + int(size * 1.1) * i), line, fill='black', font=font(True, size))
+        d.text((60, 175), f'Episode {self.episode:03d}', fill=self.GREY, font=font(True, 64))
         for i, line in enumerate(info):
             d.text((64, 270 + 60 * i), line, fill='black', font=font(True, 40))
         label = font(False, 44)
