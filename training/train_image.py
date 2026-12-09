@@ -38,7 +38,13 @@ def verify():
     AutoTokenizer.from_pretrained(CLIP)
     AutoModel.from_pretrained(SMOLVLM)
     torchvision.models.resnet18(weights='IMAGENET1K_V1')
-    print('torch', torch.__version__, 'transformers', transformers.__version__, 'lerobot', lerobot.__file__)
+    # train.py loads a checkpoint's config through draccus' argparse, which fails on some Python versions
+    import draccus
+    from lerobot.policies.multi_task_dit.configuration_multi_task_dit import MultiTaskDiTConfig
+
+    draccus.parse(MultiTaskDiTConfig, args=[])
+    print('python', sys.version.split()[0], 'torch', torch.__version__, 'transformers', transformers.__version__)
+    print('lerobot', lerobot.__file__)
 
 
 if __name__ == '__main__':
