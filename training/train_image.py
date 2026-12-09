@@ -17,8 +17,10 @@ def fetch():
     import torchvision
     from huggingface_hub import snapshot_download
 
-    for repo in (DINOV3, CLIP, SMOLVLM):
-        snapshot_download(repo, allow_patterns=['*.json', '*.safetensors', '*.txt', '*.model', '*.jinja'])
+    patterns = ['*.json', '*.safetensors', '*.txt', '*.model', '*.jinja']
+    for repo in (DINOV3, SMOLVLM):
+        snapshot_download(repo, allow_patterns=patterns)
+    snapshot_download(CLIP, allow_patterns=[*patterns, 'pytorch_model.bin'])  # CLIP's weights are only a .bin
     torchvision.models.resnet18(weights='IMAGENET1K_V1')
 
 
