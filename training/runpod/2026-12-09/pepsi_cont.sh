@@ -17,7 +17,7 @@ INIT=$W/outputs/multitaskdit_Move_The_Pepsi_Box_wsd1e4lin_dinov3abc_wristaug_vlr
 echo "run $R"
 cd $F/tasks/cup_to_container
 python train.py --dataset_repo_id andnetdeboer/Move_The_Pepsi_Box_measured_lead6_inpainted --dataset_dir $D \
-  --policy_type multi_task_dit --actions raw --vision_encoder dinov3 --augment abc \
+  --policy_type multi_task_dit --actions raw --augment abc \
   --augment_geometric observation.images.third_eye observation.images.left observation.images.right \
   --init_from $INIT --warmup_steps 250 --lr 0.0001 --vision_lr_multiplier 0.1 --schedule wsd --decay_at 5000 25000 --decay_frac 0.2 --decay_shape linear \
   --steps 25000 --batch_size 96 --seed 0 --save_freq 5000 --val_freq 2000 --log_freq 100 --num_workers 10 \
