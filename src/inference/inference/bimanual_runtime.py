@@ -306,7 +306,8 @@ class BimanualRuntime:
                     step = np.array([np.interp(arm.tcp[0][2], z, offsets[:, k]) for k in range(offsets.shape[1])])
                     points[:, 2] += step[np.minimum(np.arange(len(points)), len(step) - 1)]
                 if name in self.stall_pushes:
-                    points[:, 2] -= self.stall_pushes[name].update(now, times[:n], points[:, 2])
+                    # Intent is the policy's own plan: the offset and corrector must not read as a stall.
+                    points[:, 2] -= self.stall_pushes[name].update(now, times[:n], np.array(p[:n])[:, 2])
                 chunks[name] = Chunk(times[:n].copy(), points, Rotation.from_quat(q[:n]), None, now)
         except (ValueError, TypeError, OverflowError):
             return
