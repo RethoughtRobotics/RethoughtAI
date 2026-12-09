@@ -5,6 +5,8 @@ services, subscriptions, timers, or gripper publishers. A cuff correction is a
 release of the whole run, not Runtime's independent single-arm re-anchoring.
 """
 
+import pathlib
+
 import numpy as np
 from baxter_core_msgs.msg import DigitalIOState
 from geometry_msgs.msg import PoseStamped
@@ -105,6 +107,27 @@ class BimanualRuntime:
             if offset.shape != (3,) or not np.isfinite(offset).all():
                 raise ValueError(f'{name} offset must be three finite numbers (m)')
             self.offsets[name] = offset
+        # An arm's `height_corrector` (.npz: brush z grid `z` and per-step z offsets `offsets`, m) adds a z offset
+        # per plan step, looked up at the arm's height when the plan arrives. Learned from corrections, it undoes
+        # the policy's plans lifting the brush off the table (reports/2026-12-08-height-corrector).
+        self.height_correctors = {}
+        for name in self.cuffs:
+            path = cfg['arms'][name].get('height_corrector')
+            if path:
+                table = np.load(
+                    pathlib.Path(__file__).resolve().parents[3] / path
+                )  # relative paths: from the repo root
+                z, offsets = np.asarray(table['z'], float), np.asarray(table['offsets'], float)
+                if (
+                    z.ndim != 1
+                    or offsets.shape[0] != len(z)
+                    or not (np.diff(z) > 0).all()
+                    or not np.isfinite(offsets).all()
+                ):
+                    raise ValueError(
+                        f'{name} height_corrector must hold increasing z and finite (len(z), steps) offsets'
+                    )
+                self.height_correctors[name] = (z, offsets)
         self.arms = {}
         for name in self.cuffs:
             topics = {key: cfg['arms'][name].get(key) for key in ('tcp', 'target', 'path', 'trigger', 'home', 'cuff')}
@@ -266,9 +289,12 @@ class BimanualRuntime:
                 if times[:n][-1] < now:
                     return
                 p, q = poses[name]
-                chunks[name] = Chunk(
-                    times[:n].copy(), np.array(p[:n]) + self.offsets[name], Rotation.from_quat(q[:n]), None, now
-                )
+                points = np.array(p[:n]) + self.offsets[name]
+                if name in self.height_correctors:
+                    z, offsets = self.height_correctors[name]
+                    step = np.array([np.interp(arm.tcp[0][2], z, offsets[:, k]) for k in range(offsets.shape[1])])
+                    points[:, 2] += step[np.minimum(np.arange(len(points)), len(step) - 1)]
+                chunks[name] = Chunk(times[:n].copy(), points, Rotation.from_quat(q[:n]), None, now)
         except (ValueError, TypeError, OverflowError):
             return
         # No arm mutates until the entire message, including beyond horizon, validates.
