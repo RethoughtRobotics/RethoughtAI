@@ -272,6 +272,20 @@ def test_stall_push_lowers_a_stalled_arms_plans_and_resets_on_release():
     assert push.push == 0.0 and push.mode == 'idle'
 
 
+def test_stall_push_reads_intent_from_the_raw_plan_not_the_offset():
+    cfg = deepcopy(CFG)
+    cfg['arms']['left']['offset'] = [0.0, 0.0, -0.05]
+    cfg['arms']['left']['stall_push'] = {'cap': 0.06, 'ramp': 2.0}
+    rt, node = make_runtime(cfg)
+    engage(rt, node)
+    push = rt.stall_pushes['left']
+    seen = []
+    push.update = lambda now, t, z: seen.append(np.array(z)) or 0.0
+    deliver(node, chunk(node.time))
+    assert np.allclose(seen[0], 0.0)  # the plan as sent; the -5 cm offset is not intent
+    assert np.allclose(rt.arms['left'].chunks[0].positions[:, 2], -0.05)
+
+
 def test_height_corrector_table_is_validated(tmp_path):
     np.savez(tmp_path / 'hc.npz', z=np.array([1.0, -1.0]), offsets=np.zeros((2, 3)))
     cfg = deepcopy(CFG)
