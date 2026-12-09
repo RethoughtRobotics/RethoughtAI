@@ -74,7 +74,14 @@ def environment(srv: dict) -> str:
         print(f'building the environment {key} on {srv["host"]} (minutes, once per lock)')
         archive = subprocess.run(['git', '-C', str(ROOT), 'archive', 'HEAD', *files], check=True, capture_output=True)
         ssh(srv['host'], f'rm -rf {env} && mkdir -p {env} && tar -x -C {env}', archive.stdout)
-        ssh(srv['host'], f'cd {env} && {uv} sync --frozen --no-install-project --no-dev --group train && touch .ready')
+        # The fork's few git-lfs files are not part of the package (the policy server's image installs it without
+        # git-lfs): pass them through, so a server whose git config requires git-lfs it lacks can still build.
+        no_lfs = ' '.join(
+            f'GIT_CONFIG_KEY_{i}=filter.lfs.{k} GIT_CONFIG_VALUE_{i}={v}'
+            for i, (k, v) in enumerate([('process', "''"), ('smudge', 'cat'), ('clean', 'cat'), ('required', 'false')])
+        )
+        build = f'{uv} sync --frozen --no-install-project --no-dev --group train'
+        ssh(srv['host'], f'cd {env} && GIT_CONFIG_COUNT=4 {no_lfs} {build} && touch .ready')
     return env
 
 
