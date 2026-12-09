@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1.10
+# The training image for rented GPUs (RunPod): this project's one environment (uv.lock, train group), the fork's
+# training scripts at the commit pyproject.toml pins, and every pretrained model training loads, so a pod starts
+# training without installing or downloading anything but its dataset and init model.
+#
+#     DOCKER_BUILDKIT=1 docker build -f Dockerfile.train --secret id=hf_token,src=$HOME/.cache/huggingface/token \
+#         -t ghcr.io/rethoughtrobotics/rai-train:$(git rev-parse --short HEAD) .
+#
+# The Hub token is a build secret: it downloads the gated DINOv3 weights and is never written to a layer. The image
+# holds those weights, so it stays private.
+#
+# The base is RunPod's PyTorch image for its pod runtime (SSH with the pod's PUBLIC_KEY, the start script); the
+# training environment is its own venv in /opt/venv and does not use the base's Python packages.
+FROM runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404
+
+COPY --from=ghcr.io/astral-sh/uv:0.9.28 /uv /usr/local/bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_PREFERENCE=only-managed \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    HF_HOME=/opt/hf TORCH_HOME=/opt/torch WANDB_DIR=/workspace \
+    PATH=/opt/venv/bin:$PATH
+
+WORKDIR /opt/rethought_ai
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-install-project --no-dev --group train && rm -rf /root/.cache/uv
+
+# The fork's training scripts (tasks/, not part of the installed package), at the same commit as its package
+RUN rev=$(sed -n 's/^lerobot = .*rev = "\([0-9a-f]*\)".*/\1/p' pyproject.toml) \
+    && test -n "$rev" \
+    && git clone -q https://github.com/RethoughtRobotics/lerobot.git /opt/rethought-lerobot \
+    && git -C /opt/rethought-lerobot checkout -q "$rev" \
+    && rm -rf /opt/rethought-lerobot/.git
+ENV LEROBOT_TASKS=/opt/rethought-lerobot/tasks
+
+# Pretrained weights training loads (training/train_image.py lists them)
+COPY training/train_image.py /opt/train_image.py
+RUN --mount=type=secret,id=hf_token,env=HF_TOKEN,required=true python /opt/train_image.py fetch
+# Fails the build unless every model loads with no network, and train.py starts.
+RUN python /opt/train_image.py verify
+WORKDIR /opt/rethought-lerobot/tasks/cup_to_container
+RUN HF_HUB_OFFLINE=1 python train.py --help > /dev/null
+
+WORKDIR /workspace

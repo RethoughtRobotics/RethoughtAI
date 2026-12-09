@@ -1,0 +1,43 @@
+"""The training image's pretrained weights (Dockerfile.train): `fetch` downloads them at build time, `verify` loads each
+one with no network and fails the build if any is missing.
+
+Weights: the fork's VISION_RECIPES encoders (DINOv3, CLIP), CLIP again as every Multi-Task DiT's text encoder and
+tokenizer, ResNet18 for Diffusion Policy, SmolVLM2 for SmolVLA.
+"""
+
+import os
+import sys
+
+DINOV3 = 'facebook/dinov3-vitb16-pretrain-lvd1689m'
+CLIP = 'openai/clip-vit-base-patch16'
+SMOLVLM = 'HuggingFaceTB/SmolVLM2-500M-Video-Instruct'
+
+
+def fetch():
+    import torchvision
+    from huggingface_hub import snapshot_download
+
+    for repo in (DINOV3, CLIP, SMOLVLM):
+        snapshot_download(repo, allow_patterns=['*.json', '*.safetensors', '*.txt', '*.model', '*.jinja'])
+    torchvision.models.resnet18(weights='IMAGENET1K_V1')
+
+
+def verify():
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    import lerobot
+    import torch
+    import torchvision
+    import transformers
+    from transformers import AutoModel, AutoTokenizer, CLIPTextModel, CLIPVisionModel
+
+    AutoModel.from_pretrained(DINOV3)
+    CLIPVisionModel.from_pretrained(CLIP)
+    CLIPTextModel.from_pretrained(CLIP)
+    AutoTokenizer.from_pretrained(CLIP)
+    AutoModel.from_pretrained(SMOLVLM)
+    torchvision.models.resnet18(weights='IMAGENET1K_V1')
+    print('torch', torch.__version__, 'transformers', transformers.__version__, 'lerobot', lerobot.__file__)
+
+
+if __name__ == '__main__':
+    {'fetch': fetch, 'verify': verify}[sys.argv[1]]()
