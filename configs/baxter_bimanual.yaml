@@ -32,7 +32,7 @@ inference:
       trigger: /policy/left/trigger  # interface only: no gripper commands published
       home: /vive/right/b_button
       cuff: /robot/digital_io/left_lower_cuff/state
-      offset: [0.0, 0.0, -0.03]  # brush arm: the plans run about 3 cm above the table
+      offset: [0.0, 0.0, 0.0]  # brush arm: no offset (the base model needed -0.03: its plans ran about 3 cm above the table)
     right:
       tcp: /teleop/right/tcp
       target: /policy/right/target
