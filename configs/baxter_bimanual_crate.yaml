@@ -1,4 +1,6 @@
 ---
+# The crate (Move The Pepsi Box) models: baxter_bimanual.yaml with both wrist cameras brightened 2x for the policy.
+# Run them with --config configs/baxter_bimanual_crate.yaml and the teleop without --no-gripper.
 # Two-arm deployment. Pose-only checkpoints (the sweep): teleop --both --policy --no-gripper. Checkpoints with
 # grippers (30-D state, 16-D actions): teleop --both --policy, which commands each gripper from its trigger topic.
 robot: baxter
