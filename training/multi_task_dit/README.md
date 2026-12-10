@@ -11,7 +11,7 @@ training/multi_task_dit/train.sh --mode queue --cron
 
 | Setting | Value | Why |
 |---|---|---|
-| backend | `task` | rethought-lerobot `tasks/cup_to_container/train.py` |
+| backend | `task` | `train` (src/training) |
 | dataset | `blue_cup_to_container` | 224x224 matches the CLIP input |
 | batch / steps | 96 / 30k | the largest batch that fits in 48 GB |
 | retries | batch 64, then 48 | after out-of-memory |

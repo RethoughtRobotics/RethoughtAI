@@ -12,7 +12,7 @@ training/smolvla/train.sh --set 'args.cameras=[observation.images.left]' --set h
 
 | Setting | Value | Why |
 |---|---|---|
-| backend | `task` | rethought-lerobot `tasks/cup_to_container/train.py` |
+| backend | `task` | `train` (src/training) |
 | dataset | `cup_to_container` | SmolVLA resizes images to 512x512 internally; 224x224 sources lose detail |
 | batch / steps | 64 / 30k | LeRobot recommends batch 64 for 20k steps; we ran 30k |
 | cameras | all (default) | `args.cameras` trains on a subset, e.g. the wrist camera only |

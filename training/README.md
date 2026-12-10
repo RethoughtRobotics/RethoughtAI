@@ -81,14 +81,14 @@ A run is built from three YAML layers. Later layers win: dicts merge and everyth
 After those come `--set key=value` overrides. Dotted keys reach into dicts, and values are parsed as YAML.
 Everything under `args:` is passed straight to the backend as a flag. For the lerobot backend that
 means any `lerobot-train` option (`--set args.policy.chunk_size=50`). For the task backend it means
-any `tasks/cup_to_container/train.py` option (`--set args.cameras=[observation.images.left]`).
+any `train` option (`--set args.cameras=[observation.images.left]`).
 
 There are two backends:
 
 | Backend | Command | Used for | Notes |
 |---|---|---|---|
 | `lerobot` | `lerobot-train` | GR00T, pi0.5, any LeRobot policy | can select episodes; pushes to HF itself |
-| `task` | `tasks/cup_to_container/train.py` | ACT, SmolVLA, Multi-Task DiT, VITA | trains on all episodes; pushes to HF itself |
+| `task` | `train` (src/training) | ACT, SmolVLA, Multi-Task DiT, VITA | trains on all episodes; pushes to HF itself |
 
 Names follow from the config: run `<name>_<dataset short_name>`, output
 `<output_root>/<run>/`, log `<output_root>/logs/<run>.log`, HF repo

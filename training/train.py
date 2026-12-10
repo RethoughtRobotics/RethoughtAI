@@ -11,7 +11,7 @@ plus `--set key=value` overrides (dotted keys reach into dicts, values are parse
 
 Two backends turn the merged config into a command, run inside `lerobot_dir`:
     lerobot   `lerobot-train` (GR00T, pi0.5, and any other LeRobot policy)
-    task      rethought-lerobot's `tasks/cup_to_container/train.py` (ACT, SmolVLA, Multi-Task DiT, VITA)
+    task      this repo's trainer, the `train` command (src/training: ACT, SmolVLA, Multi-Task DiT, VITA)
 
 Modes:
     print     show the command and exit (default)
@@ -39,6 +39,7 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent  # this repo
 BACKENDS = ('lerobot', 'task')
 
 
@@ -169,7 +170,7 @@ def task_cmd(cfg: dict) -> list[str]:
         'wandb_project': cfg['wandb_project'],
         'wandb_entity': cfg['wandb']['entity'],
     }
-    cmd = ['python', 'tasks/cup_to_container/train.py']
+    cmd = [str(ROOT / '.venv' / 'bin' / 'train')]
     for k, v in {**common, **cfg.get('args', {})}.items():
         if v is None or v is False:
             continue

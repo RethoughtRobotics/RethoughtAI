@@ -11,7 +11,7 @@ training/act/train.sh --mode tmux --gpu 0
 
 | Setting | Value | Why |
 |---|---|---|
-| backend | `task` | rethought-lerobot `tasks/cup_to_container/train.py` |
+| backend | `task` | `train` (src/training) |
 | dataset | `cup_to_container` | ACT works on the raw images, so full resolution |
 | chunk size | 20 | 0.8 s at 25 fps; the `act_cup_chunk20` run |
 | batch / steps | 8 / 100k | the ACT paper's small-batch, long-schedule recipe |

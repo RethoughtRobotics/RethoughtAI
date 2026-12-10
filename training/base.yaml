@@ -3,7 +3,7 @@
 #   training/run.py start training/base.yaml RUN [--set train.lr=3e-4 ...] [--smoke]
 # Edit the values, or override one with --set; the run's resolved copy is its record
 # (training/history/RUN/meta.json, also uploaded with the model to the Hub as andnetdeboer/RUN).
-# Every key under `train` is a flag of rethought_lerobot tasks/cup_to_container/train.py, given as it is:
+# Every key under `train` is a flag of the `train` command (src/training/training/train.py), given as it is:
 # true is a bare flag, a list gives several values, false or null leaves the flag out.
 
 dataset: andnetdeboer/SweepCubesKin_measured_lead6_inpainted

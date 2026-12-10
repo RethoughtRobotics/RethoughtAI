@@ -2,7 +2,7 @@
 # Update a trained model: start from it and train on its data plus extra data (new demos or corrections).
 #   training/run.py start training/update.yaml RUN [--set extra.weight=4 ...] [--smoke]
 # The model's own config and normalization stats are kept (its encoder, actions and image stats).
-# Every key under `train` is a flag of rethought_lerobot tasks/cup_to_container/train.py, given as it is:
+# Every key under `train` is a flag of the `train` command (src/training/training/train.py), given as it is:
 # true is a bare flag, a list gives several values, false or null leaves the flag out.
 
 init_from: andnetdeboer/multitaskdit_BlueCupRedKin100_measured_lead6_inpainted_v2_all100_s0  # Hub model

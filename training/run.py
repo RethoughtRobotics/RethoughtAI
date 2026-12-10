@@ -4,8 +4,9 @@
     training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke] [--on NAME] [--gpu N]
     training/run.py finish RUN          copy the finished run's record from the server and commit it
 
-One setup everywhere. The code is the rethought_lerobot commit that this repo's pyproject.toml pins (the one
-the policy server loads), and the environment is this repo's uv.lock with its `train` group: `start` builds it
+One setup everywhere. The code is this repo's pushed commit (src/training, the trainer) with the
+rethought_lerobot commit its pyproject.toml pins (the policies the server loads), and the environment is this
+repo's uv.lock with its `train` group: `start` builds it
 once per lock on each server (envs/<lock hash>), and every job checks it is unchanged before training. So a
 model trains and serves on the same code and the same libraries, on Quest, the lab machine or a pod.
 
@@ -38,7 +39,7 @@ HISTORY = ROOT / 'training' / 'history'
 LEROBOT = Path(
     os.environ.get('RETHOUGHT_LEROBOT', ROOT.parent / 'rethought_lerobot')
 )  # the fork checkout beside this one
-TASK = 'tasks/cup_to_container'
+TRAINER = 'src/training'  # this repo's trainer, run as python -m training.train
 
 
 def git(repo: Path, *args: str) -> str:
@@ -132,7 +133,8 @@ def job_script(
     local = [data]
     command = [
         'python',
-        'train.py',
+        '-m',
+        'training.train',
         '--dataset_repo_id',
         recipe['dataset'],
         '--dataset_dir',
@@ -203,7 +205,7 @@ trap 'rm -r -- "$LOCAL"' EXIT  # this run's own copy; the download in $DATA stay
 cp -r {' '.join(f'"{d}"' for d in local)} "$LOCAL"/
 echo "Datasets copied to the node's disk: $LOCAL ($(du -sh "$LOCAL" | cut -f1), $(df --output=source "$LOCAL" | tail -1))"
 set +e
-cd {code}/{TASK}
+cd {code}/{TRAINER}
 {' '.join(command)} 2>&1 | tee "$RUN_DIR/train.log"
 code=${{PIPESTATUS[0]}}
 cd "$RUN_DIR"
@@ -279,13 +281,16 @@ def start(args) -> None:
     lerobot = git(LEROBOT, 'rev-parse', '--verify', f'{lerobot_commit()}^{{commit}}')
     if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
         sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
+    trainer = git(ROOT, 'rev-parse', 'HEAD')
+    if not git(ROOT, 'branch', '-r', '--contains', trainer):
+        sys.exit(f'rethought_ai {trainer[:12]} is not pushed: a run must be reproducible from public code')
     srv = server('smoke' if args.smoke else args.on)
     if args.gpu is not None:
         srv = {**srv, 'setup': [*srv.get('setup', []), f'export CUDA_VISIBLE_DEVICES={int(args.gpu)}']}
     host, root = srv['host'], srv['root']
-    code = f'{root}/code/{lerobot[:12]}'
+    code = f'{root}/code/rai-{trainer[:12]}'
     if ssh(host, f'test -d {code} && echo yes || echo no') == 'no':
-        archive = subprocess.run(['git', '-C', str(LEROBOT), 'archive', lerobot, TASK], check=True, capture_output=True)
+        archive = subprocess.run(['git', '-C', str(ROOT), 'archive', trainer, TRAINER], check=True, capture_output=True)
         ssh(host, f'mkdir -p {code}.tmp && tar -x -C {code}.tmp && mv {code}.tmp {code}', archive.stdout)
     env = environment(srv)
     if ssh(host, f'test -e {root}/runs/{run} && echo yes || echo no') == 'yes':
@@ -299,7 +304,7 @@ def start(args) -> None:
         'command': command,
         'code': {
             'rethought_lerobot': lerobot,
-            'rethought_ai': git(ROOT, 'rev-parse', 'HEAD'),
+            'rethought_ai': trainer,
             'environment': env.rsplit('/', 1)[-1],  # the uv.lock it trained in (envs/<lock hash>)
             'recipe_committed': not ai_dirty,
         },
