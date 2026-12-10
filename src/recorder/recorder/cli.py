@@ -81,3 +81,31 @@ def record(config, output, no_viz, session, exclude):
         click.echo(f'Excluding topics matching {list(exclude)}')
     session_dir = make_session_dir(output, config_path, session)
     run_session(session_dir, cfg, all_topics(cfg), viz=not no_viz)
+
+
+@main.command()
+@click.argument('config')
+@click.option(
+    '--exclude',
+    multiple=True,
+    metavar='REGEX',
+    help='Skip configured topics matching REGEX (repeatable), e.g. --exclude right',
+)
+def view(config, exclude):
+    """Stream the configured topics to Rerun without recording (beside another recorder, e.g. a rollout bag).
+
+    \b
+    Examples:
+      record_cli view baxter.yaml
+    """
+    import rclpy
+
+    from recorder.viz import init_rerun, make_viz_node
+
+    cfg = exclude_topics(yaml.safe_load(resolve_config(config).read_text()), exclude)
+    rclpy.init()
+    init_rerun()
+    try:
+        rclpy.spin(make_viz_node(cfg))
+    except KeyboardInterrupt:
+        pass
