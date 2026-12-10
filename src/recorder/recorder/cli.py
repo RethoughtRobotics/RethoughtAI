@@ -109,3 +109,27 @@ def view(config, exclude):
         rclpy.spin(make_viz_node(cfg))
     except KeyboardInterrupt:
         pass
+
+
+@main.command()
+@click.argument('bag', type=click.Path(exists=True, file_okay=False))
+@click.argument('out', type=click.Path(dir_okay=False))
+@click.option('--episode', type=int, default=None, help='Only this episode of a rollout bag (its start to its stop)')
+@click.option('--arm', default='both', show_default=True, help='Whose /policy/<arm>/episode marks the episodes')
+@click.option(
+    '--match',
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="Give the overhead camera this video's colours, e.g. a dataset's videos/observation.images.third_eye/.../file-000.mp4",
+)
+def video(bag, out, episode, arm, match):
+    """A bag's cameras side by side (left wrist | overhead | right wrist, 480 px high, 30 fps) as one video.
+
+    \b
+    Examples:
+      record_cli video data/rollouts/20261210_000307_real_PepsiBox ~/Downloads/run.mp4 --episode 3
+    """
+    from recorder.video import render
+
+    seconds, frames = render(bag, out, episode=episode, match=match, arm=arm)
+    click.echo(f'{out}: {frames} frames, {seconds:.1f} s')
