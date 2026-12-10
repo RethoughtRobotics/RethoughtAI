@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -63,6 +64,8 @@ from .wrapped_dataset import ACTIONS, CupToContainerDataset, split_episodes
 DIT_LORA_TARGETS = r'.*noise_predictor\.transformer_blocks\.\d+\.(attn\.(qkv_proj|out_proj)|mlp\.(0|2))'
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
+# Normalization stats, cached per dataset, horizon and training split (computing them takes about a minute).
+STATS_CACHE = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'rethought_ai' / 'stats'
 logger = logging.getLogger(__name__)
 
 
@@ -543,9 +546,10 @@ def train(args):
         split_tag = hashlib.sha1(','.join(map(str, train_episodes)).encode()).hexdigest()[:8]
         actions_tag = '' if args.actions == 'tcp_relative' else f'_{args.actions}'
         stats_path = (
-            Path(__file__).parent / f'stats_{args.dataset_repo_id.split("/")[-1]}_chunk{chunk_size}{start_tag}'
+            STATS_CACHE / f'stats_{args.dataset_repo_id.split("/")[-1]}_chunk{chunk_size}{start_tag}'
             f'_ep{len(train_episodes)}-{split_tag}{actions_tag}.json'
         )
+        stats_path.parent.mkdir(parents=True, exist_ok=True)
         stats_json = load_or_compute_stats(
             stats_path,
             args.dataset_repo_id,
