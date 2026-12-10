@@ -25,6 +25,7 @@ dependencies = [
 record    = "recorder.cli:main"
 adapt     = "adapter.cli:main"
 inference = "inference.cli:main"
+train     = "training.train:main"
 ttt       = "ttt.cli:main"
 
 [tool.hatch.build.targets.wheel]
@@ -32,6 +33,7 @@ packages = [
     "src/recorder/recorder",
     "src/adapter/adapter",
     "src/inference/inference",
+    "src/training/training",
     "src/ttt/ttt",
 ]
 
