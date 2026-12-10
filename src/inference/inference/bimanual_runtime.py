@@ -64,6 +64,9 @@ class _ArmRuntime(Runtime):
     def __init__(self, owner, cfg, merge, start=None, grippers=False):
         self.owner = owner
         self.last_goal = None
+        # The operator's gripper (1 closed, 0 open) from the cuff buttons: it replaces the plan's while a button is
+        # held and after, until a plan observed after the release arrives (BimanualRuntime._on_button, _on_chunk).
+        self.hand, self.hand_held, self.hand_released = None, False, -np.inf
         super().__init__(_ArmNode(owner, grippers), cfg, merge=merge, start=start)
 
     def _combine(self, t):
@@ -74,6 +77,9 @@ class _ArmRuntime(Runtime):
         if engaged:
             self.last_goal = (np.array(position, dtype=float), Rotation.from_quat(quaternion))
         # A trigger only from a plan that carries grippers (BimanualRuntime._on_chunk); pose-only plans leave it None.
+        # The operator's button command wins over it, engaged or released (Runtime._released resends the last one).
+        if self.hand is not None:
+            trigger = self.hand
         super()._publish(position, quaternion, trigger, engaged=engaged)
 
 
@@ -162,6 +168,12 @@ class BimanualRuntime:
                 node.create_subscription(
                     DigitalIOState, arm_cfg['cuff'], lambda msg, name=name: self._on_cuff(name, msg), 10
                 )
+            if grippers:  # the cuff's dash (upper) closes the gripper, its circle (lower) opens it, as the teleop's
+                for button, value in (('upper', 1.0), ('lower', 0.0)):
+                    topic = arm_cfg.get(f'{button}_button', f'/robot/digital_io/{name}_{button}_button/state')
+                    node.create_subscription(
+                        DigitalIOState, topic, lambda msg, name=name, value=value: self._on_button(name, value, msg), 10
+                    )
         node.create_subscription(Joy, deadman['topic'], self._on_joy, 10)
         if deadman.get('alive'):
             node.create_subscription(PoseStamped, deadman['alive'], lambda msg: setattr(self, 'alive', self._now()), 10)
@@ -245,7 +257,17 @@ class BimanualRuntime:
         # B stops, as Runtime._on_home and scripts/stop: engage again (the stick, scripts/start) to start
         # fresh. Unlike Runtime._on_home, this never sends a gripper-open command.
         self.requested = False
+        for arm in self.arms.values():
+            arm.hand, arm.hand_held = None, False
         self._release(self._now(), reset_settle=True)
+
+    def _on_button(self, name, value, msg):
+        """A cuff gripper button: pressed, the operator owns that arm's gripper; let go, until a later plan."""
+        arm = self.arms[name]
+        if msg.state:
+            arm.hand, arm.hand_held = value, True
+        elif arm.hand_held:
+            arm.hand_held, arm.hand_released = False, self._now()
 
     def _on_cuff(self, name, msg):
         previous = any(self.cuffs.values())
@@ -357,6 +379,8 @@ class BimanualRuntime:
         # No arm mutates until the entire message, including beyond horizon, validates.
         for name, arm in self.arms.items():
             arm.chunks.append(chunks[name])
+            if arm.hand is not None and not arm.hand_held and t0 > arm.hand_released:
+                arm.hand = None  # this plan saw the gripper as the operator left it: the policy has it again
 
     def _covered(self, t):
         return all(

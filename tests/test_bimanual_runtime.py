@@ -767,3 +767,54 @@ def test_gripper_runtime_refuses_plans_without_grippers_or_with_mismatched_point
     renamed.joint_trajectory.joint_names = ['left_finger', 'right_finger']
     deliver(node, renamed)
     assert all(not arm.chunks for arm in rt.arms.values())
+
+
+def button(pressed):
+    return DigitalIOState(state=int(pressed))
+
+
+def triggers(node, name):
+    return [m.data for m in node.publishers[CFG['arms'][name]['trigger']]]
+
+
+def run_for(rt, node, seconds):
+    for _ in range(round(seconds / 0.04)):
+        rt._tick()
+        node.time += 0.04
+        refresh(node)
+    rt._tick()
+
+
+def test_the_operators_gripper_button_wins_until_a_plan_made_after_its_release():
+    """The bag 20261209_205731 (left arm, 152 s): closed by hand on the crate, then reopened by a plan made before."""
+    rt, node = make_runtime(grippers=True)
+    engage(rt, node)
+    plan_open = (0.0, 0.0, 0.0, 0.0)
+    deliver(node, with_grippers(chunk(node.time), left=plan_open))
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == pytest.approx(0.0)
+    close = '/robot/digital_io/left_upper_button/state'
+    node.send(close, button(True))  # held: the operator's close wins over the plan's open
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == 1.0
+    released = node.time
+    node.send(close, button(False))
+    deliver(node, with_grippers(chunk(released - 0.05), left=plan_open))  # observed before the release: ignored
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == 1.0
+    assert triggers(node, 'right')[-1] < 1.0  # the other arm stays the policy's
+    deliver(node, with_grippers(chunk(node.time), left=(0.7, 0.7, 0.7, 0.7)))  # observed after: the policy's again
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == pytest.approx(0.7, abs=1e-6)
+
+
+def test_the_operators_gripper_holds_while_the_runtime_is_released_by_a_cuff():
+    rt, node = make_runtime(grippers=True)
+    engage(rt, node)
+    deliver(node, with_grippers(chunk(node.time), left=(0.0, 0.0, 0.0, 0.0)))
+    run_for(rt, node, 0.1)
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))  # squeezed: the run releases
+    node.send('/robot/digital_io/left_upper_button/state', button(True))
+    node.send('/robot/digital_io/left_upper_button/state', button(False))
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == 1.0  # the hold resends the operator's close, not the last plan's open
