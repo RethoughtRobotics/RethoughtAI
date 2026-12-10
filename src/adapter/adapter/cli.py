@@ -276,6 +276,36 @@ def push(dataset, repo_id, private, collection):
 
 
 @main.command()
+@click.argument('repo_id')
+@click.argument('sources', nargs=-1, required=True)
+@click.option(
+    '--root',
+    default='recorder/data/datasets',
+    show_default=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help='Directory holding the datasets, each under its repo name; the merged one is written here too',
+)
+def merge(repo_id, sources, root):
+    """Merge datasets that agree (fps, features) into a new one, recording each source's episode range.
+
+    \b
+    Examples:
+      adapt merge user/CratePlusRound2 user/CrateCorrections_r1 user/CrateCorrections_r2 --root /data/datasets
+      adapt push /data/datasets/CratePlusRound2 --repo-id user/CratePlusRound2 --public
+    """
+    from adapter.merge import DatasetInfo, DatasetMerger, MergeError
+
+    try:
+        merger = DatasetMerger(DatasetInfo.load(s, root / s.split('/')[-1]) for s in sources)
+        out = merger.write(repo_id, root / repo_id.split('/')[-1])
+    except MergeError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f'Merged {sum(s.episodes for s in merger.sources)} episodes into {out}')
+    for r in merger.ranges:
+        click.echo(f'  {r}')
+
+
+@main.command()
 @click.argument('dataset_path', type=click.Path(exists=True))
 def quality(dataset_path):
     """Score episode quality in a LeRobot v3 dataset."""
