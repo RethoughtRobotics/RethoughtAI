@@ -13,7 +13,7 @@ These are the upstream VITA settings, not the task-script defaults:
 
 | Setting | Value | Why |
 |---|---|---|
-| backend | `task` | rethought-lerobot `tasks/cup_to_container/train.py` (VITA support added there) |
+| backend | `task` | `train` (src/training) |
 | dataset | `cup_to_container` | |
 | batch / steps | 128 / 100k | upstream recipe |
 | precision | fp32 | upstream trains in fp32 (the task default is bf16) |
