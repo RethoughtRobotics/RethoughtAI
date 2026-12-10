@@ -37,6 +37,7 @@ from rethought_ai 8bcce28 on and backfilled for these by backfill_training_json.
 | crate r1 slow, replay 90% (_d15290) | 13,900 (15,290) | 58.4 (64.1) |
 | crate r2, replay 75%, 10 passes (_d1690) | 1,536 (1,690) | 8.1 (8.8) |
 | crate r2b, replay 90%, 10 passes (_d4055) | 3,686 (4,055) | 16.6 (18.2) |
+| crate r3, replay 90%, 10 passes (_d2090) | 1,900 (2,090) | 9.7 (10.5) |
 | Pepsi gripper base 20k (_d11000, _d22000) | 20,000 (11,000, 22,000) | 88.4 (46.6, 96.5) |
 | Pepsi gripper trim base 20k (_d11000, _d22000) | 20,000 (11,000, 22,000) | 88.6 (46.8, 96.8) |
 | sweep round 3, trash 40 (_d17270) | 15,700 (17,270) | 63.4 (69.7) |
