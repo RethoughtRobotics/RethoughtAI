@@ -567,3 +567,15 @@ def test_gripper_checkpoint_sees_both_grippers_and_plans_them(make):
     assert len(msg.joint_trajectory.points) == len(msg.multi_dof_joint_trajectory.points)
     tf = msg.multi_dof_joint_trajectory.points[0].transforms[1]
     assert [tf.translation.x, tf.translation.y, tf.translation.z] == [7, 8, 9]  # the right pose after the left gripper
+
+
+def test_camera_brightness_scales_the_policys_image_only_when_set(make):
+    images = [dict(c, brightness=2.0) if c['key'].endswith('left') else c for c in IMAGES]
+    node, policy = FakeNode(), FakePolicy()
+    server = BimanualPolicyNode(node, deepcopy(CFG), images, policy, 1)
+    refresh(node)
+    left = server.latest['observation.images.left'][0]
+    right = server.latest['observation.images.right'][0]
+    raw = np.array(range(18), dtype=np.uint8).reshape(2, 3, 3)
+    assert np.array_equal(right, raw)  # unset: as it comes
+    assert np.array_equal(left, np.clip(raw.astype(int) * 2, 0, 255).astype(np.uint8))

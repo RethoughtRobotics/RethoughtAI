@@ -85,6 +85,13 @@ class BimanualPolicyNode:
         if not cfg.get('engaged'):
             raise ValueError('a shared engaged topic is required')
         self.cameras = {c['key']: c['topic'] for c in images if c['key'] in policy.features}
+        # A camera's `brightness` (topics.images): each pixel times it, clipped, for the policy only (the recordings
+        # keep the camera's own image). Unset or 1: the image as it comes.
+        self.brightness = {
+            c['key']: np.clip(np.arange(256) * float(c['brightness']), 0, 255).astype(np.uint8)
+            for c in images
+            if c['key'] in self.cameras and float(c.get('brightness', 1.0)) != 1.0
+        }
         missing = [k for k in policy.features if k.startswith('observation.images.') and k not in self.cameras]
         if missing:
             raise ValueError(f'no camera topic configured for {", ".join(missing)}')
@@ -181,6 +188,8 @@ class BimanualPolicyNode:
             with self.lock:
                 self.latest.pop(key, None)
             return
+        if key in self.brightness:
+            image = self.brightness[key][image]
         self._store(key, image)
 
     def _on_tcp(self, arm, msg):
