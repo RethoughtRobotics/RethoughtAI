@@ -88,9 +88,12 @@ def adapt(config, sessions, output, hub_repo):
 )
 @click.option(
     '--trim-idle',
-    default=None,
+    default=(0.01, 1.0),
+    show_default=True,
     type=(float, float),
-    help='DISTANCE ANGLE (m, deg): start each episode just before its TCP first moves that far (the wait at the start)',
+    help='DISTANCE ANGLE (m, deg): start each episode just before its TCP first moves that far, so a policy never learns'
+    ' the wait at the start (always on: a Move_The_Pepsi_Box export without it gave a policy that waited at home);'
+    ' 0 0 keeps every frame',
 )
 @click.option(
     '--trim-still',
@@ -184,7 +187,7 @@ def lerobot(
         lead=lead,
         gripper=gripper,
         workers=workers or (1 if watch else 6),
-        trim_idle=(trim_idle[0], math.radians(trim_idle[1])) if trim_idle else None,
+        trim_idle=(trim_idle[0], math.radians(trim_idle[1])) if trim_idle and any(trim_idle) else None,
         trim_still=(trim_still[0], math.radians(trim_still[1])) if trim_still else None,
         intervention=intervention,
         plans=plans,
