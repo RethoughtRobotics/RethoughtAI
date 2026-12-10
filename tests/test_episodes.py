@@ -198,3 +198,65 @@ def test_session_screen_redraws_with_its_footer():
     assert len(images) == 2
     bottom = slice(540, 600)
     assert (images[1][bottom] < 200).any() and not (images[0][bottom] < 200).any()  # text only on the second
+
+
+def screen_and_run():
+    shown = []
+    screen = types.SimpleNamespace(episode=0, show_footer=lambda text: None, elapsed=lambda seconds: None)
+    for state in ('idle', 'recording', 'saving', 'discarding'):
+        setattr(screen, state, lambda state=state: shown.append((state, screen.episode)))
+    screen.decide = lambda length=None: shown.append(('decide', screen.episode))
+    runtime = types.SimpleNamespace(node=Node(), requested=False, engaged=False, correcting=False)
+    return shown, runtime, Episodes(runtime, {'stick': '/stick', 'topic': '/episode', 'hold': 1.0}, screen)
+
+
+def one_episode(runtime, episodes, start, label='east'):
+    """Start, run, stop and label one episode from `start` (s); the screen is back to idle at start + 6."""
+    hold(episodes, 'north', start)
+    runtime.engaged = True
+    episodes.check(now=start + 2.0)
+    runtime.requested = runtime.engaged = False
+    episodes.check(now=start + 3.0)
+    hold(episodes, label, start + 4.0)
+    episodes.check(now=start + 6.0)
+
+
+def starts(runtime):
+    return [m['episode'] for m in runtime.node.sent if m['event'] == 'start']
+
+
+def test_a_new_recording_counts_its_episodes_from_one_on_a_cleared_screen():
+    shown, runtime, episodes = screen_and_run()
+    one_episode(runtime, episodes, 0.0)
+    one_episode(runtime, episodes, 10.0)
+    shown.clear()
+    episodes.on_label(types.SimpleNamespace(data='MoveCrate_r3_eval'))
+    assert shown == [('idle', 1)]
+    one_episode(runtime, episodes, 20.0)
+    assert starts(runtime) == [1, 2, 1]
+
+
+def test_the_label_repeated_every_second_does_not_restart_the_count():
+    shown, runtime, episodes = screen_and_run()
+    episodes.on_label(types.SimpleNamespace(data='MoveCrate_r3_eval'))
+    one_episode(runtime, episodes, 0.0)
+    episodes.on_label(types.SimpleNamespace(data='MoveCrate_r3_eval'))
+    one_episode(runtime, episodes, 10.0)
+    assert starts(runtime) == [1, 2]
+
+
+def test_a_recording_started_during_an_episode_counts_afresh_once_it_is_labelled():
+    shown, runtime, episodes = screen_and_run()
+    one_episode(runtime, episodes, 0.0)
+    hold(episodes, 'north', 10.0)
+    runtime.engaged = True
+    episodes.check(now=12.0)
+    episodes.on_label(types.SimpleNamespace(data='MoveCrate_r3_eval'))  # mid-episode: it keeps its number
+    runtime.requested = runtime.engaged = False
+    episodes.check(now=13.0)
+    hold(episodes, 'east', 14.0)
+    assert [(m['episode'], m['event']) for m in runtime.node.sent if m['event'] == 'save'] == [(1, 'save'), (2, 'save')]
+    episodes.check(now=16.0)
+    assert shown[-1] == ('idle', 1)
+    one_episode(runtime, episodes, 20.0)
+    assert starts(runtime) == [1, 2, 1]

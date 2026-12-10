@@ -44,6 +44,8 @@ class Episodes:
         self.direction, self.since, self.fired = '', 0.0, False
         self.correcting = False
         self.nudging = False
+        self.label = ''  # the running recording's label (LABEL)
+        self.fresh = False  # a new recording started while an episode ran or awaited a label: count afresh at idle
         node = runtime.node
         if cfg.get('nudging'):
             from std_msgs.msg import Bool
@@ -59,8 +61,24 @@ class Episodes:
         self._log(f'Episodes: right stick held {self.hold:g} s, {self._layout()}')
 
     def on_label(self, msg):
+        """A recording started or stopped beside the run. A new one counts its own episodes from 1, so the
+        display's episode is the recording's; the label is republished every second, so only a change counts."""
+        if msg.data == self.label:
+            return
+        self.label = msg.data
+        if msg.data:
+            self.fresh = True
+            if not self.running and self.pending is None:
+                self._count_afresh()
         if self.screen is not None and hasattr(self.screen, 'show_footer'):
             self.screen.show_footer(f'Recording: {msg.data}' if msg.data else '')
+
+    def _count_afresh(self):
+        """Episode numbers start again at 1, and the display returns to its idle screen for episode 1."""
+        self.fresh, self.episode, self.back_at = False, 0, None
+        if self.screen is not None:
+            self.screen.episode = 1
+            self.screen.idle()
 
     def on_stick(self, direction, now=None):
         if direction != self.direction:
@@ -81,7 +99,9 @@ class Episodes:
                     self.back_at = now + SHOWN
         if self.back_at is not None and now >= self.back_at:
             self.back_at = None
-            if self.screen is not None and not self.running:
+            if self.fresh and not self.running:
+                self._count_afresh()
+            elif self.screen is not None and not self.running:
                 self.screen.episode = self.episode + 1  # the episode the next start records
                 self.screen.idle()
         if self.running and self.screen is not None and int(now - self.started) != self.shown:
