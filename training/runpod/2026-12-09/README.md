@@ -15,3 +15,11 @@ Each script downloads its data and starting weights from the Hub and trains with
 
 Mixing rule (round 2 on): the new data gets a share by passes, passes = share x steps x 96 / frames; all earlier data
 is replayed once per pass. Models are pushed from the pod as each is saved, and checked against the local file size.
+
+Evening runs:
+
+| Script | Models (andnetdeboer/...) |
+|---|---|
+| round4.sh, round4_push.py, launch4.sh | multitaskdit_SweepCubesKin151_wristaug_r4corr16_replay90_6000_s0(_d6600): 16 corrections at 10% (10 passes) from round 3's 10k weights |
+| pepsi_grip.sh, pepsi_grip_push.py, launch_grip.sh | multitaskdit_Move_The_Pepsi_Box_gripper(_trim)_wsd1e4lin_dinov3abc_wristaug_vlr01_20k_s0(_d11000, _d22000): the crate with both grippers from scratch; the _trim run on the re-exported dataset with the still starts cut (the pod's copy renamed its R and dataset, as the commit says) |
+| crate.sh, crate_push.py, crate_queue.sh | multitaskdit_MoveCrate_r1corr19_replay75_5500_s0 and _replay90_13900_s0: the crate's 19 corrections, 10 passes, fast (25%) and slow (10%) |
