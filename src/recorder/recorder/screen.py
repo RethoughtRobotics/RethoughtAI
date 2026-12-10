@@ -88,6 +88,13 @@ class SessionScreen(BaxterScreen):
         super().__init__(node)
         self.session = session or 'Session'
         self._info = []
+        self.footer = ''  # e.g. the running recording's label, along the bottom
+        self._last = None  # the last screen's (buttons, selected, info), redrawn when the footer changes
+
+    def show_footer(self, text):
+        self.footer = text or ''
+        if self._last is not None:
+            self._draw(*self._last)
 
     def idle(self):
         self._draw(('Start', 'Stop'))
@@ -122,6 +129,7 @@ class SessionScreen(BaxterScreen):
             except OSError:
                 return ImageFont.load_default(size)
 
+        self._last = (buttons, selected, info)
         img = Image.new('RGB', self.SIZE, 'white')
         d = ImageDraw.Draw(img)
         # The session's name is its prompt (underscores for spaces): the largest size, up to 96 px, at which it
@@ -144,6 +152,9 @@ class SessionScreen(BaxterScreen):
                 font=label,
                 anchor='mm',
             )
+        if self.footer:
+            lines, size = fit_text(d, self.footer, lambda px: font(False, px), self.SIZE[0] - 120, 44, largest=36)
+            d.text((60, 552), lines[0], fill=self.GREY, font=font(False, size))
         self._publish(cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR))
 
 
