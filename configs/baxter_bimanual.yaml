@@ -6,8 +6,8 @@ topics:
   images:
     # brightness: each pixel times it for the policy only (recordings unchanged), e.g. brightness: 1.5 on a dark wrist
     # camera; unset, the image as it comes.
-    - {topic: /cameras/left_hand_camera/image/processed, key: observation.images.left, brightness: 2.0}
-    - {topic: /cameras/right_hand_camera/image/processed, key: observation.images.right, brightness: 2.0}
+    - {topic: /cameras/left_hand_camera/image/processed, key: observation.images.left}
+    - {topic: /cameras/right_hand_camera/image/processed, key: observation.images.right}
     - {topic: /cameras/third_eye/color/image_raw, key: observation.images.third_eye}
 trigger:
   light:
