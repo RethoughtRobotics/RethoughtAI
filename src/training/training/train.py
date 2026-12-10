@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -369,6 +370,18 @@ def build_optimizer(policy_type: str, policy: torch.nn.Module, steps: int):
         return optimizer, scheduler
 
 
+def training_record(step: int, seconds: float, device: torch.device) -> dict:
+    """training.json: the steps to a saved model and the wall time they took, from the first training step."""
+    return {
+        'steps': step,
+        'train_seconds': round(seconds, 1),
+        'train_minutes': round(seconds / 60, 1),
+        'steps_per_second': round(step / seconds, 2) if seconds > 0 else None,
+        'gpu': torch.cuda.get_device_name(device) if device.type == 'cuda' else device.type,
+        'saved': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+    }
+
+
 def save_ckpt(
     policy,
     optimizer,
@@ -380,6 +393,7 @@ def save_ckpt(
     state_dims: list[int] | None = None,
     actions: str = 'tcp_relative',
     trained_on: dict | None = None,
+    training: dict | None = None,
 ) -> Path:
     ckpt_dir = output_dir / 'checkpoints' / f'{step:06d}'
     model_dir = ckpt_dir / 'pretrained_model'
@@ -419,6 +433,11 @@ def save_ckpt(
         # The datasets and their task prompts: a language-conditioned policy only knows these exact strings.
         with open(model_dir / 'trained_on.json', 'w') as f:
             json.dump(trained_on, f, indent=2)
+
+    if training is not None:
+        # How long training took to reach this model, on what: it travels with the model, whatever launched the run.
+        with open(model_dir / 'training.json', 'w') as f:
+            json.dump(training, f, indent=2)
 
     # Save optimizer state
     torch.save(optimizer.state_dict(), ckpt_dir / 'optimizer.pt')
@@ -998,7 +1017,19 @@ def train(args):
         logger.info(f'Checkpoints push to {sync.repo_id}')
 
     def save(step, root, sched):
-        ckpt = save_ckpt(policy, optimizer, sched, step, root, stats_json, plain, state_dims, args.actions, trained_on)
+        ckpt = save_ckpt(
+            policy,
+            optimizer,
+            sched,
+            step,
+            root,
+            stats_json,
+            plain,
+            state_dims,
+            args.actions,
+            trained_on,
+            training_record(step, time.perf_counter() - t_start, device),
+        )
         if sync is not None:
             sync.push(ckpt)
 
