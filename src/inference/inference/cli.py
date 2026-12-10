@@ -40,7 +40,9 @@ def policy_settings(cfg, model_cfg, label_lead=None):
             raise ValueError('bimanual runtime needs shared chunk, engage and engaged topics')
         kind = f'{kind}_bimanual'
     elif cfg.get('arm') == 'both':
-        raise ValueError('arm: both requires a bimanual 28-D state / 14-D action checkpoint')
+        raise ValueError(
+            'arm: both requires a bimanual checkpoint (28-D state / 14-D actions, or 30-D / 16-D with grippers)'
+        )
     if layout == 'absolute' and f'{kind}_absolute' in cfg.get('policies', {}):
         kind = f'{kind}_absolute'
     if kind not in cfg.get('policies', {}):
@@ -507,8 +509,16 @@ def run(config, episode, model, start_at, player, revision, bag):
         on_start = start_player(node, player, first) if player else None
         if cfg.get('arm') == 'both':
             from inference.bimanual_runtime import BimanualRuntime
+            from inference.policies import bimanual_grippers
 
-            BimanualRuntime(node, cfg, merge=settings['merge'], start=start, on_start=on_start)
+            BimanualRuntime(
+                node,
+                cfg,
+                merge=settings['merge'],
+                start=start,
+                on_start=on_start,
+                grippers=bimanual_grippers(model_cfg),
+            )
             return
         Runtime(node, cfg, merge=settings['merge'], start=start, on_start=on_start)
 

@@ -1,5 +1,6 @@
 ---
-# Pose-only SweepTrash deployment. Start teleop with --both --policy --no-gripper.
+# Two-arm deployment. Pose-only checkpoints (the sweep): teleop --both --policy --no-gripper. Checkpoints with
+# grippers (30-D state, 16-D actions): teleop --both --policy, which commands each gripper from its trigger topic.
 robot: baxter
 topics:
   images:
@@ -29,7 +30,7 @@ inference:
       tcp: /teleop/left/tcp
       target: /policy/left/target
       path: /policy/left/path  # timed plan per step, for the teleop's --input trajectory (feedforward)
-      trigger: /policy/left/trigger  # interface only: no gripper commands published
+      trigger: /policy/left/trigger  # the gripper plan of a checkpoint with grippers; pose-only: nothing published
       home: /vive/right/b_button
       cuff: /robot/digital_io/left_lower_cuff/state
       offset: [0.0, 0.0, 0.0]  # brush arm: no offset (the base model needed -0.03: its plans ran about 3 cm above the table)
