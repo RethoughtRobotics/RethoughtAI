@@ -255,10 +255,14 @@ class BimanualRuntime:
 
     def _on_home(self, msg):
         # B stops, as Runtime._on_home and scripts/stop: engage again (the stick, scripts/start) to start
-        # fresh. Unlike Runtime._on_home, this never sends a gripper-open command.
+        # fresh. With grippers the held trigger goes open, as the teleop opens each gripper to home: the
+        # release keeps resending the trigger, and the last plan's (closed) would close it again. A pose-only
+        # run has no trigger publisher, so nothing reaches its grippers.
         self.requested = False
         for arm in self.arms.values():
             arm.hand, arm.hand_held = None, False
+            if self.grippers:
+                arm.trigger, arm.gripper_closed = 0.0, False
         self._release(self._now(), reset_settle=True)
 
     def _on_button(self, name, value, msg):

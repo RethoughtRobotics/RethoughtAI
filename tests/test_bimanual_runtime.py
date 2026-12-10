@@ -818,3 +818,18 @@ def test_the_operators_gripper_holds_while_the_runtime_is_released_by_a_cuff():
     node.send('/robot/digital_io/left_upper_button/state', button(False))
     run_for(rt, node, 0.2)
     assert triggers(node, 'left')[-1] == 1.0  # the hold resends the operator's close, not the last plan's open
+
+
+def test_home_opens_the_held_gripper_so_the_last_plan_never_closes_it_again():
+    """The bag 20261210_084420: after B the release kept resending the plan's closed gripper (0.74), which closed
+    the gripper the teleop had just opened to home."""
+    rt, node = make_runtime(grippers=True)
+    engage(rt, node)
+    deliver(node, with_grippers(chunk(node.time), left=(0.74,) * 4, right=(0.74,) * 4))
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == pytest.approx(0.74, abs=1e-6)
+    node.send(CFG['arms']['left']['home'], Empty())
+    run_for(rt, node, 1.0)
+    assert not rt.engaged
+    for name in ('left', 'right'):
+        assert triggers(node, name)[-1] == 0.0
