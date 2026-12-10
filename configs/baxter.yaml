@@ -162,6 +162,11 @@ viz:
       key: viz/third_eye/raw
     - topic: /cameras/third_eye/color/image_raw_inpainted_lamb/compressed
       key: viz/third_eye/inpainted
+  images:
+    # Baxter's head display (recorder.screen, the policy's episode screens): what the robot shows now
+    - topic: /robot/xdisplay
+      key: viz/robot/xdisplay
+      latched: true
 
 trigger:
   type: digital_io

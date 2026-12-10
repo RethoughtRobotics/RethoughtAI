@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from baxter_core_msgs.msg import DigitalIOState
+from baxter_core_msgs.msg import DigitalIOState, EndEffectorState
 from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import RobotTrajectory
 from rclpy.qos import DurabilityPolicy
@@ -522,3 +522,60 @@ def test_device_lost_recognises_dead_gpu_errors_only():
     assert device_lost(RuntimeError('CUDA error: an illegal memory access was encountered'))
     assert not device_lost(ValueError('expected 2 observations, got 1'))
     assert not device_lost(RuntimeError('mat1 and mat2 shapes cannot be multiplied'))
+
+
+class GripperPolicy(FakePolicy):
+    """A checkpoint with grippers (policies.bimanual_grippers): state [pose, gripper, joints] and action
+    [goal, gripper] per arm."""
+
+    grippers = True
+
+    def state(self, tcp_p, tcp_q, gripper, joints):
+        assert set(gripper) == set(ARMS)
+        return np.concatenate([np.r_[tcp_p[arm], tcp_q[arm], gripper[arm], joints[arm]] for arm in ARMS])
+
+    def __call__(self, obs, prev=None, history=()):
+        self.calls.append(deepcopy(obs))
+        poses = actions()
+        out = np.zeros((len(poses), 16))
+        out[:, 0:7], out[:, 8:15] = poses[:, 0:7], poses[:, 7:14]
+        out[:, 7], out[:, 15] = [0.0, 0.4, 0.9, 1.3], [1.0, 0.6, 0.2, -0.1]  # beyond 0..1 is clipped
+        return out
+
+
+def gripper_state(position):
+    msg = EndEffectorState()
+    msg.position = float(position)
+    return msg
+
+
+def test_gripper_checkpoint_sees_both_grippers_and_plans_them(make):
+    server, node, policy = make(policy=GripperPolicy(), ready=False)
+    refresh(node)
+    node.send(CFG['engaged'], Bool(data=True))
+    assert not server._step()  # no gripper state yet: not ready
+    node.send(CFG['arms']['left']['gripper'], gripper_state(25.0))  # 25 % open: 0.75 closed
+    node.send(CFG['arms']['right']['gripper'], gripper_state(100.0))  # fully open: 0
+    assert server._step()
+    state = policy.calls[-1]['observation.state']
+    assert state.shape == (30,)
+    assert state[7] == pytest.approx(0.75) and state[22] == pytest.approx(0.0)
+    msg = node.publishers[CFG['chunk']][-1]
+    assert list(msg.joint_trajectory.joint_names) == ['left_gripper', 'right_gripper']
+    grippers = [list(p.positions) for p in msg.joint_trajectory.points]
+    assert np.allclose(grippers, [[0.0, 1.0], [0.4, 0.6], [0.9, 0.2], [1.0, 0.0]])
+    assert len(msg.joint_trajectory.points) == len(msg.multi_dof_joint_trajectory.points)
+    tf = msg.multi_dof_joint_trajectory.points[0].transforms[1]
+    assert [tf.translation.x, tf.translation.y, tf.translation.z] == [7, 8, 9]  # the right pose after the left gripper
+
+
+def test_camera_brightness_scales_the_policys_image_only_when_set(make):
+    images = [dict(c, brightness=2.0) if c['key'].endswith('left') else c for c in IMAGES]
+    node, policy = FakeNode(), FakePolicy()
+    server = BimanualPolicyNode(node, deepcopy(CFG), images, policy, 1)
+    refresh(node)
+    left = server.latest['observation.images.left'][0]
+    right = server.latest['observation.images.right'][0]
+    raw = np.array(range(18), dtype=np.uint8).reshape(2, 3, 3)
+    assert np.array_equal(right, raw)  # unset: as it comes
+    assert np.array_equal(left, np.clip(raw.astype(int) * 2, 0, 255).astype(np.uint8))

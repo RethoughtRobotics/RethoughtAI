@@ -20,6 +20,7 @@ Quaternions are kept sign-continuous within an episode.
 """
 
 import json
+import math
 import os
 from dataclasses import replace
 from functools import partial
@@ -108,6 +109,10 @@ class StillRuns:
                 return False
         self.anchor = frame
         return True
+
+
+# Every export starts each episode at its first motion (m, rad): the still start before it teaches a policy to wait.
+TRIM_IDLE = (0.01, math.radians(1.0))
 
 
 def features(cameras, arms, image_shapes, gripper=True, intervention=False, plan_steps=0, offset=False):
@@ -280,7 +285,7 @@ def export(
     lead=1,
     gripper=True,
     workers=1,
-    trim_idle=None,
+    trim_idle=TRIM_IDLE,
     trim_still=None,
     intervention=False,
     plans=False,
@@ -408,7 +413,7 @@ def _export_episodes(
     lead,
     gripper,
     log,
-    trim_idle=None,
+    trim_idle=TRIM_IDLE,
     trim_still=None,
     intervention=False,
     plans=False,

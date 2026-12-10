@@ -15,6 +15,7 @@
 #   --flow-noise S     with --explore-sigma: Gaussian noise of this size per flow step
 #   --record FILE      with --explore-sigma: append every plan (latents, log-probabilities) to FILE
 #   --episode N  sim: shadow rollout of recorded episode N (default 4); refused with live cameras
+#                or a bag directory (a two-arm sweep segment: tools in reports/2026-12-09-sweep-shadow)
 #   --replay BAG two-arm (*SweepTrash*): serve this kinesthetic recording in place of the network, as the
 #                checkpoint runs (inference serve --replay); scripts/start once the arms are at its start
 #   --server [HOST]  serve the policy on a GPU machine (scripts/server); HOST defaults to server.yaml's
@@ -124,12 +125,13 @@ else
     MODEL="${matches[${#matches[@]}-1]}"
 fi
 [[ -n "$RESOLVE" ]] && { echo "$MODEL"; exit 0; }
-[[ -z "$SERVER" || -z "$ADAPTER$REPLAY$SIGMA$EPISODE" ]] || { echo "--server takes no --adapter, --replay, --explore-sigma or --episode" >&2; exit 2; }
+[[ -z "$SERVER" || -z "$ADAPTER$REPLAY$SIGMA" ]] || { echo "--server takes no --adapter, --replay or --explore-sigma" >&2; exit 2; }
 if [[ "$NAME" == *SweepTrash* && -z "$CONFIG_GIVEN" ]]; then
     CONFIG=configs/baxter_bimanual.yaml
 fi
 export CONFIG
-EPISODE_DIR="recorder/data/CupToContainer/episode_$(printf %03d "$((10#${EPISODE:-4}))")"
+if [[ -d "$EPISODE" ]]; then EPISODE_DIR="$(realpath "$EPISODE")"
+else EPISODE_DIR="recorder/data/CupToContainer/episode_$(printf %03d "$((10#${EPISODE:-4}))")"; fi
 
 source launch/env.sh
 # Reject unsupported layouts before stopping an existing run or touching ROS services.
@@ -164,7 +166,7 @@ if (( ${#live[@]} )); then
     [[ -z "$EPISODE" ]] || { echo "--episode $EPISODE: the robot's cameras are up (${live[*]}), and a shadow rollout would mix their frames with the bag's" >&2; exit 2; }
     echo "Live: the robot's cameras (${live[*]})"
 else
-    if [[ "$NAME" == vita_BlueCupRedContainer_kin_* || "$NAME" == *SweepTrash* || "$NAME" == vita_kin_* || "$NAME" == multi_task_dit_kin_* ]]; then
+    if [[ ! -d "$EPISODE" ]] && [[ "$NAME" == vita_BlueCupRedContainer_kin_* || "$NAME" == *SweepTrash* || "$NAME" == vita_kin_* || "$NAME" == multi_task_dit_kin_* ]]; then
         echo "No live cameras: kinesthetic models must not silently shadow the old CupToContainer episode. Use live cameras; kinesthetic shadow playback needs measured start poses and matching image transport." >&2
         exit 2
     fi

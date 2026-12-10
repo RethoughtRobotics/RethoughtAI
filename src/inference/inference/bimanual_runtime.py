@@ -1,8 +1,10 @@
-"""Atomic, pose-only two-arm execution using Runtime's merge and teleop mapping.
+"""Atomic two-arm execution using Runtime's merge and teleop mapping: poses, and the grippers for a checkpoint
+that plans them.
 
-Only the coordinator owns ROS callbacks and a timer. Arm runtimes never create
-services, subscriptions, timers, or gripper publishers. A cuff correction is a
-release of the whole run, not Runtime's independent single-arm re-anchoring.
+Only the coordinator owns ROS callbacks and a timer. Arm runtimes never create services, subscriptions or timers,
+and create a gripper (trigger) publisher only with `grippers`: Runtime also writes the trigger on its own (open on
+stop and home), which must never reach the grippers of a pose-only run. A cuff correction is a release of the whole
+run, not Runtime's independent single-arm re-anchoring.
 """
 
 import pathlib
@@ -15,7 +17,7 @@ from nav_msgs.msg import Path
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from scipy.spatial.transform import Rotation, Slerp
 from sensor_msgs.msg import Joy
-from std_msgs.msg import Bool, Empty
+from std_msgs.msg import Bool, Empty, Float32
 from std_srvs.srv import SetBool
 
 from .runtime import SETTLE, TCP_STALE, Chunk, Runtime
@@ -30,8 +32,8 @@ class _SilentPublisher:
 class _ArmNode:
     """Expose only target output (the pose stream and the timed path) and the coordinator's sampled tick clock."""
 
-    def __init__(self, owner):
-        self.owner = owner
+    def __init__(self, owner, grippers=False):
+        self.owner, self.grippers = owner, grippers
 
     def create_subscription(self, *args, **kwargs):
         pass
@@ -43,7 +45,7 @@ class _ArmNode:
         pass
 
     def create_publisher(self, msg_type, topic, qos):
-        if msg_type in (PoseStamped, Path):
+        if msg_type in (PoseStamped, Path) or (self.grippers and msg_type is Float32):
             return self.owner.node.create_publisher(msg_type, topic, qos)
         return _SilentPublisher()
 
@@ -59,10 +61,13 @@ class _ArmNode:
 
 
 class _ArmRuntime(Runtime):
-    def __init__(self, owner, cfg, merge):
+    def __init__(self, owner, cfg, merge, start=None, grippers=False):
         self.owner = owner
         self.last_goal = None
-        super().__init__(_ArmNode(owner), cfg, merge=merge)
+        # The operator's gripper (1 closed, 0 open) from the cuff buttons: it replaces the plan's while a button is
+        # held and after, until a plan observed after the release arrives (BimanualRuntime._on_button, _on_chunk).
+        self.hand, self.hand_held, self.hand_released = None, False, -np.inf
+        super().__init__(_ArmNode(owner, grippers), cfg, merge=merge, start=start)
 
     def _combine(self, t):
         # Coverage is an AND, even if an arm's state accidentally loses a chunk.
@@ -71,20 +76,28 @@ class _ArmRuntime(Runtime):
     def _publish(self, position, quaternion, trigger, engaged=False):
         if engaged:
             self.last_goal = (np.array(position, dtype=float), Rotation.from_quat(quaternion))
-        # Never write a gripper, even if inherited state acquires a trigger.
-        super()._publish(position, quaternion, None, engaged=engaged)
+        # A trigger only from a plan that carries grippers (BimanualRuntime._on_chunk); pose-only plans leave it None.
+        # The operator's button command wins over it, engaged or released (Runtime._released resends the last one).
+        if self.hand is not None:
+            trigger = self.hand
+        super()._publish(position, quaternion, trigger, engaged=engaged)
 
 
 class BimanualRuntime:
     """One engage/deadman gate for ['left_tcp', 'right_tcp'] pose chunks.
 
     Observation stamps use joint_trajectory.header, as in Runtime. An optional
-    nonzero multi-DOF header stamp must agree. Joint points are rejected: this
-    runtime has no gripper command path. All poses (including TCP input) must
-    have finite coordinates and unit quaternions, within 1e-5.
+    nonzero multi-DOF header stamp must agree. All poses (including TCP input) must
+    have finite coordinates and unit quaternions, within 1e-5. With `grippers`, a plan carries
+    joint_trajectory left_gripper/right_gripper (one point per pose point, 0 open .. 1 closed), published as each
+    arm's trigger for the teleop to command its gripper (run_teleop.sh without --no-gripper).
     """
 
-    def __init__(self, node, cfg, merge=None):
+    def __init__(self, node, cfg, merge=None, start=None, on_start=None, grippers=False):
+        """`grippers`: the checkpoint plans each arm's gripper (policies.bimanual_grippers); without it, gripper points
+        are refused and nothing reaches a trigger topic. `start` ({'left': (p, q), 'right': (p, q)}, a shadow rollout's recorded start): once engaged, both arms
+        move there first (Runtime._approach), then `on_start` runs (e.g. the episode's cameras start playing),
+        and only chunks that arrive after that are played."""
         if cfg.get('arm') != 'both' or set(cfg['arms']) != {'left', 'right'}:
             raise ValueError('bimanual runtime requires arm: both and left/right arms')
         if any(not np.isfinite(float(cfg[key])) or float(cfg[key]) <= 0 for key in ('fps', 'publish_rate')):
@@ -139,7 +152,9 @@ class BimanualRuntime:
         for name in self.cuffs:
             topics = {key: cfg['arms'][name].get(key) for key in ('tcp', 'target', 'path', 'trigger', 'home', 'cuff')}
             arm_cfg = {**cfg, **topics, 'engaged': None, 'episodes': None}
-            self.arms[name] = _ArmRuntime(self, arm_cfg, merge)
+            self.arms[name] = _ArmRuntime(self, arm_cfg, merge, start=(start or {}).get(name), grippers=grippers)
+        self.grippers = grippers
+        self.on_start = on_start
         self.dt = self.arms['left'].dt
         if any(arm.horizon is not None and arm.horizon < 2 for arm in self.arms.values()):
             raise ValueError('bimanual chunk horizon must contain at least two points')
@@ -153,6 +168,12 @@ class BimanualRuntime:
                 node.create_subscription(
                     DigitalIOState, arm_cfg['cuff'], lambda msg, name=name: self._on_cuff(name, msg), 10
                 )
+            if grippers:  # the cuff's dash (upper) closes the gripper, its circle (lower) opens it, as the teleop's
+                for button, value in (('upper', 1.0), ('lower', 0.0)):
+                    topic = arm_cfg.get(f'{button}_button', f'/robot/digital_io/{name}_{button}_button/state')
+                    node.create_subscription(
+                        DigitalIOState, topic, lambda msg, name=name, value=value: self._on_button(name, value, msg), 10
+                    )
         node.create_subscription(Joy, deadman['topic'], self._on_joy, 10)
         if deadman.get('alive'):
             node.create_subscription(PoseStamped, deadman['alive'], lambda msg: setattr(self, 'alive', self._now()), 10)
@@ -236,7 +257,17 @@ class BimanualRuntime:
         # B stops, as Runtime._on_home and scripts/stop: engage again (the stick, scripts/start) to start
         # fresh. Unlike Runtime._on_home, this never sends a gripper-open command.
         self.requested = False
+        for arm in self.arms.values():
+            arm.hand, arm.hand_held = None, False
         self._release(self._now(), reset_settle=True)
+
+    def _on_button(self, name, value, msg):
+        """A cuff gripper button: pressed, the operator owns that arm's gripper; let go, until a later plan."""
+        arm = self.arms[name]
+        if msg.state:
+            arm.hand, arm.hand_held = value, True
+        elif arm.hand_held:
+            arm.hand_held, arm.hand_released = False, self._now()
 
     def _on_cuff(self, name, msg):
         previous = any(self.cuffs.values())
@@ -264,15 +295,41 @@ class BimanualRuntime:
         if was_engaged:
             self._announce()
 
+    def _approach(self, now):
+        """Both arms toward their start poses; an arm already there holds. Once both are, chunks count again."""
+        for arm in self.arms.values():
+            if arm.start is not None:
+                arm._approach(now)
+            else:
+                p, R = arm.hold
+                arm._publish(p, R.as_quat(), None, engaged=True)
+        if all(arm.start is None for arm in self.arms.values()):
+            self.accept_after = now
+            for arm in self.arms.values():
+                arm.chunks, arm.segment, arm.accept_after = [], None, now
+            if self.on_start is not None:
+                self.on_start()
+
     def _on_chunk(self, msg):
         now = self._now()
+        if any(arm.start is not None for arm in self.arms.values()):
+            return
         if not self.engaged or not self._wanted(now) or not self._tcp_fresh(now) or any(self.cuffs.values()):
             return
         trajectory = msg.multi_dof_joint_trajectory
+        grippers = msg.joint_trajectory.points  # a checkpoint with grippers: each arm's, 0 open .. 1 closed
         if (
             list(trajectory.joint_names) != ['left_tcp', 'right_tcp']
             or len(trajectory.points) < 2
-            or msg.joint_trajectory.points
+            or (bool(grippers) != self.grippers)
+            or (
+                grippers
+                and (
+                    list(msg.joint_trajectory.joint_names) != ['left_gripper', 'right_gripper']
+                    or len(grippers) != len(trajectory.points)
+                    or any(len(p.positions) != 2 for p in grippers)
+                )
+            )
         ):
             return
         try:
@@ -294,6 +351,13 @@ class BimanualRuntime:
                     p, q = self._pose([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
                     poses[name][0].append(p)
                     poses[name][1].append(q)
+            triggers = (
+                {name: np.clip([p.positions[i] for p in grippers], 0.0, 1.0) for i, name in enumerate(self.arms)}
+                if grippers
+                else None
+            )
+            if triggers is not None and not all(np.isfinite(v).all() for v in triggers.values()):
+                return
             chunks = {}
             for name, arm in self.arms.items():
                 n = arm.horizon or len(times)
@@ -308,12 +372,15 @@ class BimanualRuntime:
                 if name in self.stall_pushes:
                     # Intent is the policy's own plan: the offset and corrector must not read as a stall.
                     points[:, 2] -= self.stall_pushes[name].update(now, times[:n], np.array(p[:n])[:, 2])
-                chunks[name] = Chunk(times[:n].copy(), points, Rotation.from_quat(q[:n]), None, now)
+                trigger = None if triggers is None else triggers[name][:n].copy()
+                chunks[name] = Chunk(times[:n].copy(), points, Rotation.from_quat(q[:n]), trigger, now)
         except (ValueError, TypeError, OverflowError):
             return
         # No arm mutates until the entire message, including beyond horizon, validates.
         for name, arm in self.arms.items():
             arm.chunks.append(chunks[name])
+            if arm.hand is not None and not arm.hand_held and t0 > arm.hand_released:
+                arm.hand = None  # this plan saw the gripper as the operator left it: the policy has it again
 
     def _covered(self, t):
         return all(
@@ -347,6 +414,9 @@ class BimanualRuntime:
                 arm.ref = (p, R, arm.frozen[0], Rotation.from_quat(arm.frozen[1]))
                 arm.hold, arm.last_goal = (p, R), (p, R)
             self._announce()
+        if any(arm.start is not None for arm in self.arms.values()):
+            self._approach(now)
+            return
         if not self._covered(now):
             # Stop an already interpolating segment too, for both on this tick.
             for arm in self.arms.values():
@@ -360,4 +430,4 @@ class BimanualRuntime:
             start, (p0, R0, trigger), (p1, R1) = arm.segment
             a = min((now - start) * arm.fps, 1.0)
             R = Slerp([0.0, 1.0], Rotation.concatenate([R0, R1]))(a)
-            arm._publish(p0 + a * (p1 - p0), R.as_quat(), None, engaged=True)
+            arm._publish(p0 + a * (p1 - p0), R.as_quat(), trigger, engaged=True)

@@ -174,3 +174,27 @@ def test_the_screen_shows_each_elapsed_second_once_and_restarts_with_the_episode
     episodes.check(now=12.0)
     episodes.check(now=13.1)
     assert times == [1]
+
+
+def test_the_recordings_label_goes_on_the_screens_bottom_line():
+    shown = []
+    screen = types.SimpleNamespace(episode=0, idle=lambda: None, show_footer=shown.append)
+    runtime = types.SimpleNamespace(node=Node(), requested=False, engaged=False, correcting=False)
+    episodes = Episodes(runtime, {'stick': '/stick', 'topic': '/episode', 'hold': 1.0}, screen)
+    episodes.on_label(types.SimpleNamespace(data='SweepCorrections_newbrush'))
+    episodes.on_label(types.SimpleNamespace(data=''))  # the recording stopped
+    assert shown == ['Recording: SweepCorrections_newbrush', '']
+
+
+def test_session_screen_redraws_with_its_footer():
+    from recorder.screen import SessionScreen
+
+    images = []
+    screen = SessionScreen.__new__(SessionScreen)
+    screen.session, screen._info, screen.footer, screen._last, screen.episode = 'Policy rollout', [], '', None, 1
+    screen._publish = images.append
+    screen.idle()
+    screen.show_footer('Recording: MoveCrateCorrections_r3')
+    assert len(images) == 2
+    bottom = slice(540, 600)
+    assert (images[1][bottom] < 200).any() and not (images[0][bottom] < 200).any()  # text only on the second

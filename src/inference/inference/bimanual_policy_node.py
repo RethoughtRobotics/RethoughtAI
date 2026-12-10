@@ -19,7 +19,7 @@ import time
 from collections import deque
 
 import numpy as np
-from baxter_core_msgs.msg import DigitalIOState
+from baxter_core_msgs.msg import DigitalIOState, EndEffectorState
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import PoseStamped, Transform
 from moveit_msgs.msg import RobotTrajectory
@@ -27,7 +27,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Empty
-from trajectory_msgs.msg import MultiDOFJointTrajectoryPoint
+from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
 
 from adapter.lerobot_export import JOINTS, image_rgb
 from inference.inpaint import soft_mask
@@ -85,6 +85,13 @@ class BimanualPolicyNode:
         if not cfg.get('engaged'):
             raise ValueError('a shared engaged topic is required')
         self.cameras = {c['key']: c['topic'] for c in images if c['key'] in policy.features}
+        # A camera's `brightness` (topics.images): each pixel times it, clipped, for the policy only (the recordings
+        # keep the camera's own image). Unset or 1: the image as it comes.
+        self.brightness = {
+            c['key']: np.clip(np.arange(256) * float(c['brightness']), 0, 255).astype(np.uint8)
+            for c in images
+            if c['key'] in self.cameras and float(c.get('brightness', 1.0)) != 1.0
+        }
         missing = [k for k in policy.features if k.startswith('observation.images.') and k not in self.cameras]
         if missing:
             raise ValueError(f'no camera topic configured for {", ".join(missing)}')
@@ -101,6 +108,9 @@ class BimanualPolicyNode:
         reference = getattr(policy, 'quaternion_reference', None) or {}
         self.references = {arm: unit_quaternion(reference.get(arm)) for arm in ARMS}
         self.cuffs = {arm: False for arm in ARMS}
+        # A checkpoint with grippers (policies.bimanual_grippers) sees each gripper's measured opening and plans it;
+        # its plans carry them as joint_trajectory left_gripper/right_gripper, 0 open .. 1 closed.
+        self.grippers = bool(getattr(policy, 'grippers', False))
         self.engaged = False
         self.generation = 0
         self._reset_generation = -1
@@ -115,6 +125,15 @@ class BimanualPolicyNode:
             if arm_cfg.get('cuff'):
                 node.create_subscription(
                     DigitalIOState, arm_cfg['cuff'], lambda msg, arm=arm: self._on_cuff(arm, msg), 10
+                )
+            if self.grippers:  # position 0 closed .. 100 open %, as the dataset's 1 - position / 100
+                node.create_subscription(
+                    EndEffectorState,
+                    arm_cfg.get('gripper', f'/robot/end_effector/{arm}_gripper/state'),
+                    lambda msg, arm=arm: self._store(
+                        f'{arm}_gripper', float(np.clip(1.0 - msg.position / 100.0, 0, 1))
+                    ),
+                    10,
                 )
         # A shared home topic must not register duplicate callbacks.
         homes = {cfg['arms'][arm].get('home') for arm in ARMS}
@@ -169,6 +188,8 @@ class BimanualPolicyNode:
             with self.lock:
                 self.latest.pop(key, None)
             return
+        if key in self.brightness:
+            image = self.brightness[key][image]
         self._store(key, image)
 
     def _on_tcp(self, arm, msg):
@@ -209,7 +230,13 @@ class BimanualPolicyNode:
         self._store('joints', joints)
 
     def _ready_locked(self, now):
-        names = [*self.cameras, 'left_tcp', 'right_tcp', 'joints']
+        names = [
+            *self.cameras,
+            'left_tcp',
+            'right_tcp',
+            'joints',
+            *(('left_gripper', 'right_gripper') if self.grippers else ()),
+        ]
         return (
             (self.engaged or self.plan_released)
             and not self._stop.is_set()
@@ -232,9 +259,10 @@ class BimanualPolicyNode:
             tcp_p = {arm: self.latest[f'{arm}_tcp'][0][0].copy() for arm in ARMS}
             tcp_q = {arm: self.latest[f'{arm}_tcp'][0][1].copy() for arm in ARMS}
             joints = {arm: self.latest['joints'][0][arm].copy() for arm in ARMS}
+            gripper = {arm: self.latest[f'{arm}_gripper'][0] for arm in ARMS} if self.grippers else None
             obs = {key: self.latest[key][0].copy() for key in self.cameras}
-        state = np.asarray(self.policy.state(tcp_p, tcp_q, None, joints), dtype=np.float32)
-        if state.shape != (28,) or not np.isfinite(state).all():
+        state = np.asarray(self.policy.state(tcp_p, tcp_q, gripper, joints), dtype=np.float32)
+        if state.shape != ((30,) if self.grippers else (28,)) or not np.isfinite(state).all():
             return None
         obs['observation.state'] = state
         with self.lock:
@@ -334,16 +362,17 @@ class BimanualPolicyNode:
         """Validate the ENTIRE chunk before a single atomic, gated publication."""
         try:
             actions = np.array(actions, dtype=float, copy=True)
+            width = 8 if self.grippers else 7  # one arm's action: goal pose (and gripper)
             if (
                 actions.ndim != 2
-                or actions.shape[1] != 14
+                or actions.shape[1] != 2 * width
                 or len(actions) < 2
                 or not np.isfinite(actions).all()
                 or not np.isfinite(t)
                 or t < 0
             ):
                 return False
-            for start in (3, 10):
+            for start in (3, 3 + width):
                 q = actions[:, start : start + 4]
                 scale = np.max(np.abs(q), axis=1)
                 if np.any(scale == 0):
@@ -356,11 +385,13 @@ class BimanualPolicyNode:
             for header in (msg.joint_trajectory.header, msg.multi_dof_joint_trajectory.header):
                 header.stamp, header.frame_id = stamp, 'base'
             msg.multi_dof_joint_trajectory.joint_names = ['left_tcp', 'right_tcp']
+            if self.grippers:
+                msg.joint_trajectory.joint_names = ['left_gripper', 'right_gripper']
             for k, action in enumerate(actions):
                 ns = round(k * self.dt * 1e9)
                 duration = Duration(sec=ns // 1_000_000_000, nanosec=ns % 1_000_000_000)
                 transforms = []
-                for start in (0, 7):
+                for start in (0, width):
                     tf = Transform()
                     tf.translation.x, tf.translation.y, tf.translation.z = map(float, action[start : start + 3])
                     tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w = map(
@@ -370,6 +401,13 @@ class BimanualPolicyNode:
                 msg.multi_dof_joint_trajectory.points.append(
                     MultiDOFJointTrajectoryPoint(transforms=transforms, time_from_start=duration)
                 )
+                if self.grippers:
+                    msg.joint_trajectory.points.append(
+                        JointTrajectoryPoint(
+                            positions=[float(np.clip(action[7], 0, 1)), float(np.clip(action[15], 0, 1))],
+                            time_from_start=duration,
+                        )
+                    )
         except (ValueError, TypeError, OverflowError):
             return False
         # Control callbacks and the actual publish share this lock. A release

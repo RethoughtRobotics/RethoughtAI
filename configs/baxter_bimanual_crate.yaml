@@ -1,0 +1,82 @@
+---
+# The crate (Move The Pepsi Box) models: baxter_bimanual.yaml with both wrist cameras brightened 2x for the policy.
+# Run them with --config configs/baxter_bimanual_crate.yaml and the teleop without --no-gripper.
+# Two-arm deployment. Pose-only checkpoints (the sweep): teleop --both --policy --no-gripper. Checkpoints with
+# grippers (30-D state, 16-D actions): teleop --both --policy, which commands each gripper from its trigger topic.
+robot: baxter
+topics:
+  images:
+    # brightness: each pixel times it for the policy only (recordings unchanged), e.g. brightness: 1.5 on a dark wrist
+    # camera; unset, the image as it comes.
+    - {topic: /cameras/left_hand_camera/image/processed, key: observation.images.left, brightness: 2.0}
+    - {topic: /cameras/right_hand_camera/image/processed, key: observation.images.right, brightness: 2.0}
+    - {topic: /cameras/third_eye/color/image_raw, key: observation.images.third_eye}
+trigger:
+  light:
+    topic: /robot/digital_io/command
+    msg_type: baxter_core_msgs/DigitalOutputCommand
+    name: left_inner_light
+inference:
+  arm: both
+  fps: 25
+  publish_rate: 100
+  max_tcp_skew: 0.1
+  joint_states: /robot/joint_states
+  chunk: /policy/both/chunk
+  engage: /policy/both/engage
+  engaged: /policy/both/engaged
+  home: /vive/right/b_button
+  entry_ramp: 1.0
+  chunk_size: 32
+  task: Sweep the trash into the dustpan and empty it into the bin  # only if a checkpoint's dataset tasks are unreadable
+  arms:
+    left:
+      tcp: /teleop/left/tcp
+      target: /policy/left/target
+      path: /policy/left/path  # timed plan per step, for the teleop's --input trajectory (feedforward)
+      trigger: /policy/left/trigger  # the gripper plan of a checkpoint with grippers; pose-only: nothing published
+      home: /vive/right/b_button
+      cuff: /robot/digital_io/left_lower_cuff/state
+      offset: [0.0, 0.0, 0.0]  # brush arm: no offset (the base model needed -0.03: its plans ran about 3 cm above the table)
+    right:
+      tcp: /teleop/right/tcp
+      target: /policy/right/target
+      path: /policy/right/path  # timed plan per step, for the teleop's --input trajectory (feedforward)
+      trigger: /policy/right/trigger
+      home: /vive/left/b_button
+      cuff: /robot/digital_io/right_lower_cuff/state
+  deadman:
+    topic: /libsurvive/joy
+    frame_id: LHR-12D31191
+    button: 17
+    alive: /vive/right/target
+  plan_released: true  # the server plans on while released and during corrections (recorded, not played)
+  episodes:  # the right thumbstick held `hold` s: north start, south stop, east save, west discard (as baxter.yaml)
+    stick: /vive/right/thumbstick
+    hold: 1.0
+    topic: /policy/both/episode  # {"episode": N, "event": ...} into the bag; adapt corrections reads it
+    screen: true  # Baxter's head display, the recorder's session screens
+    session: Policy rollout
+  policies:
+    vita_bimanual:
+      every: 16
+      merge: {type: latest}
+      overrides: {n_action_steps: 32}
+      # Already trained with lead_steps=1: no extra offset or relative RTC.
+    smolvla_bimanual:
+      # SweepTrash SmolVLA: plans of 50 from one observation, replanned as VITA. Absolute poses: no RTC.
+      every: 16
+      merge: {type: latest}
+      overrides: {num_steps: 10}
+    multi_task_dit_bimanual:
+      # SweepTrash DiTs: a plan every 20 steps, played as sent, each continuing the one playing (inpaint):
+      # a stroke runs most of its length before the next plan takes over. Replanned more often, only each
+      # plan's slow start runs; played to the end, its fast tail flings the cubes. A _lead<N>ms dataset
+      # already leads its labels, so no run-time lead is added.
+      every: 20
+      merge: {type: latest}
+      overrides: {num_inference_steps: 50, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
+      # fast: fp16 encoder, the DDPM loop as one CUDA graph (inference/fast_dit.py): 50 steps in the time 10 took
+      fast: true
+      # inpaint: each chunk continues the one playing (inference/inpaint.py), for the teleop's plan input
+      inpaint: true

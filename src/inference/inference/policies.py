@@ -241,9 +241,18 @@ def action_layout(config):
         return 'relative'
     if layout == (15, 8):
         return 'absolute'
-    if layout == (28, 14):
+    if layout in ((28, 14), (30, 16)):  # (30, 16): each arm's gripper opening too (bimanual_grippers)
         return 'bimanual_absolute'
-    raise ValueError(f'state/action dims {layout}, expected (17, 7), (n<17, 7), (15, 8) or (28, 14)')
+    raise ValueError(f'state/action dims {layout}, expected (17, 7), (n<17, 7), (15, 8), (28, 14) or (30, 16)')
+
+
+def bimanual_grippers(config):
+    """True for a two-arm checkpoint with grippers: state [pose 7, gripper, joints 7] and action [goal 7, gripper] per
+    arm, the gripper 0 open .. 1 closed (adapt lerobot --gripper); False for the pose-only (28, 14) layout."""
+    return (
+        config['input_features']['observation.state']['shape'][0],
+        config['output_features']['action']['shape'][0],
+    ) == (30, 16)
 
 
 def state_dims(path, config):
@@ -323,6 +332,7 @@ class LeRobotPolicy:
             15-D state, 8-D actions   trained on the dataset as exported (GR00T, kinesthetic VITA): absolute goals
                                 [x y z qx qy qz qw trigger] out, made relative to the TCP observed
                 28-D state, 14-D actions  raw bimanual pose-only export: absolute left/right poses stay
+                30-D state, 16-D actions  the same with each arm's gripper (0 open .. 1 closed) after its pose
                                   absolute for BimanualPolicyNode; no gripper or relative conversion
 
     With `rtc` (RTCConfig fields): `prev`, the unexecuted actions of the current chunk, is inpainted
@@ -348,6 +358,7 @@ class LeRobotPolicy:
         adapter=None,
         alpha=1.0,
         explore=None,
+        fast=False,
     ):
         import torch
         from lerobot.policies import get_policy_class, make_pre_post_processors
@@ -358,6 +369,7 @@ class LeRobotPolicy:
         config = json.loads((path / 'config.json').read_text())
         layout = action_layout(config)
         self.bimanual = layout == 'bimanual_absolute'
+        self.grippers = self.bimanual and bimanual_grippers(config)
         self.absolute = layout in ('absolute', 'bimanual_absolute')
         self.state_dims = state_dims(path, config) if layout == 'relative' else None
         if self.absolute and rtc:
@@ -398,6 +410,14 @@ class LeRobotPolicy:
             self.policy.config.rtc_config = RTCConfig(**rtc)
             self.policy.init_rtc_processor()
         self.policy.to(device).eval()
+        if fast:  # fp16 encoder; the sampler (fp16 denoiser, one CUDA graph) below, after any adapter
+            from inference import fast_dit
+
+            if cfg.type != 'multi_task_dit' or not hasattr(self.policy.objective, 'noise_scheduler'):
+                raise ValueError(f'fast is for diffusion MultiTask DiT checkpoints, not {cfg.type}')
+            if torch.device(device).type != 'cuda':
+                raise ValueError(f'fast needs a CUDA device, not {device}')
+            fast_dit.half_encoder(self.policy.observation_encoder)
         self.z = None  # MultiTask DiT: the observation encoding of the last plan (its denoiser's conditioning)
         if cfg.type == 'multi_task_dit':
             record_encoding(self.policy.observation_encoder, self)
@@ -419,6 +439,7 @@ class LeRobotPolicy:
             if cfg.type != 'vita':
                 raise ValueError(f'exploration is in a VITA latent, not {cfg.type}')
             self.explorer = Explorer(self.policy.vita, **explore)
+        self.sampler = fast_dit.GraphedSampler(self.policy.objective, self.policy.noise_predictor) if fast else None
 
         if (path / 'policy_preprocessor.json').exists():
             overrides = {'device_processor': {'device': device}}
@@ -440,7 +461,8 @@ class LeRobotPolicy:
         stats = (self.normalizer.stats or {}).get('observation.state', {}) if self.normalizer is not None else {}
         if self.bimanual and stats.get('mean') is not None:
             mean = torch.as_tensor(stats['mean']).detach().cpu().double().numpy()
-            self.quaternion_reference = {'left': mean[3:7], 'right': mean[17:21]}
+            right = 18 if self.grippers else 17  # where the right arm's quaternion starts in the state
+            self.quaternion_reference = {'left': mean[3:7], 'right': mean[right : right + 4]}
         self.torch, self.device, self.task, self.rtc = torch, torch.device(device), task, rtc
         self.type, self.chunk_size = cfg.type, chunk_length(vars(cfg))
         self.n_obs_steps = cfg.n_obs_steps if cfg.type in OBS_HISTORY else 1
@@ -449,14 +471,21 @@ class LeRobotPolicy:
             k: tuple(f.shape[1:]) for k, f in cfg.input_features.items() if k.startswith('observation.images.')
         }
         self._zero_gripper = False
+        if fast:  # record the sampler's graph now (about 1 s), not in the first plan the robot waits for
+            blank = {k: np.zeros((*shape, 3), np.uint8) for k, shape in self.image_shapes.items()}
+            state = np.zeros(cfg.input_features['observation.state'].shape, np.float32)
+            self({**blank, 'observation.state': state})
+            self.reset()
+            self.z = None
 
     def reset(self):
         self.policy.reset()
         self.pre.reset()
         self.post.reset()
 
-    def _inpainted(self, batch, known, weights):
-        """The DiT's predict_action_chunk with its first len(weights) actions inpainted toward `known`.
+    def _inpainted(self, batch, known=None, weights=()):
+        """The DiT's predict_action_chunk with its first len(weights) actions inpainted toward `known`
+        (without `known`, a plain plan), sampled by the fast sampler when there is one.
         The sample's steps before the first action (its older observations) take the first known value."""
         from lerobot.processor import TransitionKey, create_transition
 
@@ -469,21 +498,30 @@ class LeRobotPolicy:
             if k in policy._queues:
                 batch[k] = torch.stack(list(policy._queues[k]), dim=1)
         start = policy.config.n_obs_steps - 1
-        known = torch.as_tensor(np.asarray(known), dtype=torch.float32, device=self.device)
-        known = self.normalizer(create_transition(action=known))[TransitionKey.ACTION]
-        known = torch.cat([known[:1].expand(start, -1), known])
-        weights = np.r_[np.full(start, weights[0]), weights]
+        if known is not None:
+            known = torch.as_tensor(np.asarray(known), dtype=torch.float32, device=self.device)
+            known = self.normalizer(create_transition(action=known))[TransitionKey.ACTION]
+            known = torch.cat([known[:1].expand(start, -1), known])
+            weights = np.r_[np.full(start, weights[0]), weights]
         conditioning = policy.observation_encoder.encode(batch)
-        x = inpaint.sample(policy.objective, policy.noise_predictor, conditioning, known, weights)
+        if self.sampler is not None:
+            x = self.sampler(conditioning, known, weights)
+        else:
+            x = inpaint.sample(policy.objective, policy.noise_predictor, conditioning, known, weights)
         return x[:, start : start + policy.config.n_action_steps]
 
     def state(self, tcp_p, tcp_q, gripper, joints):
         """observation.state for this checkpoint's layout."""
         if self._zero_gripper:
-            gripper = 0.0
+            gripper = {'left': 0.0, 'right': 0.0} if getattr(self, 'grippers', False) else 0.0
         if getattr(self, 'bimanual', False):
-            # Dataset order is [left pose, left joints, right pose, right joints].
-            # Signs are made continuous at TCP reception, not forced to qy >= 0.
+            # Dataset order is [left pose, left joints, right pose, right joints], with grippers [pose, gripper,
+            # joints] per arm (`gripper`: {arm: 0 open .. 1 closed}). Signs are made continuous at TCP reception,
+            # not forced to qy >= 0.
+            if getattr(self, 'grippers', False):
+                return np.concatenate([
+                    np.r_[tcp_p[a], tcp_q[a], gripper[a], joints[a]] for a in ('left', 'right')
+                ]).astype(np.float32)
             return np.concatenate([np.r_[tcp_p[a], tcp_q[a], joints[a]] for a in ('left', 'right')]).astype(np.float32)
         if self.absolute:
             return raw_state(tcp_p, tcp_q, gripper, joints)
@@ -561,11 +599,15 @@ class LeRobotPolicy:
                 kwargs = {'inference_delay': delay, 'prev_chunk_left_over': prev}
             if prev is not None and not self.rtc:
                 actions = self._inpainted(batch, *prev)
+            elif self.sampler is not None:
+                actions = self._inpainted(batch)
             else:
                 actions = self.policy.predict_action_chunk(batch, **kwargs)
             actions = self.post(actions)[0].float().cpu().numpy().astype(np.float64)
-        if self._zero_gripper and actions.shape[-1] > 6:
-            actions[:, 6] = 0.0
+        if self._zero_gripper and getattr(self, 'grippers', False):
+            actions[:, [7, 15]] = 0.0  # each arm's gripper, after its pose
+        elif self._zero_gripper and not getattr(self, 'bimanual', False) and actions.shape[-1] > 6:
+            actions[:, 6] = 0.0  # one arm: the trigger (a two-arm pose-only action's column 6 is the left qw)
         if self.absolute and not getattr(self, 'bimanual', False):
             from scipy.spatial.transform import Rotation
 

@@ -12,6 +12,7 @@ def init_rerun() -> None:
 
 def make_viz_node(config: dict):
     from rclpy.node import Node
+    from rclpy.qos import DurabilityPolicy, QoSProfile
     from sensor_msgs.msg import CompressedImage, Image, JointState
 
     node = Node('rai_recorder_viz')
@@ -22,6 +23,13 @@ def make_viz_node(config: dict):
     # copy. The JPEG/PNG bytes go to Rerun as they are, so nothing is decoded here.
     for img_cfg in config.get('viz', {}).get('compressed', []):
         node.create_subscription(CompressedImage, img_cfg['topic'], _compressed_cb(img_cfg['key']), 10)
+
+    # Viewer-only raw images (config viz.images), e.g. Baxter's head display. `latched`: the publisher keeps its
+    # last frame (transient local, as recorder.screen and the policy's episode screens publish), so the view shows
+    # the screen as it is now; a latched subscription to a volatile publisher would receive nothing.
+    for img_cfg in config.get('viz', {}).get('images', []):
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL) if img_cfg.get('latched') else 10
+        node.create_subscription(Image, img_cfg['topic'], _image_cb(img_cfg['key']), qos)
 
     for state_cfg in config['topics']['state']:
         node.create_subscription(JointState, state_cfg['topic'], _state_cb(state_cfg['key']), 10)

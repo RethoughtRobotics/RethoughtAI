@@ -11,7 +11,8 @@ Corrections are counted from the runtime (a takeover or cuff squeeze) and, with 
 teleop's nudges (run_teleop.sh --takeover nudge), during which the policy keeps driving.
 Each event goes out on `topic` as JSON ({"episode": N, "event": "start" | "stop" | "save" |
 "discard"}), so the bag carries it: adapt corrections --whole skips discarded rollouts and marks
-saved ones. The terminal and Baxter's head display (the recorder's session screens) show the state.
+saved ones. The terminal and Baxter's head display (the recorder's session screens) show the state, and the
+display's bottom line shows the label of a recording running beside it (LABEL, from scripts/record_teleop.sh).
 """
 
 import json
@@ -23,6 +24,7 @@ from std_msgs.msg import String
 ACTIONS = ('start', 'stop', 'save', 'discard')
 CHECK = 0.05  # s between checks of the held direction and the runtime's state
 SHOWN = 1.0  # s a save or discard stays on the screen before it returns to idle, as the recorder's does
+LABEL = '/recorder/label'  # the running recording's label (baxter_sdk record_teleop.sh), latched; empty when it stops
 
 
 class Episodes:
@@ -52,8 +54,13 @@ class Episodes:
         node.create_subscription(String, cfg['stick'], lambda m: self.on_stick(m.data), stick)
         node.create_timer(CHECK, self.check)
         if self.screen is not None:
+            node.create_subscription(String, LABEL, self.on_label, stick)
             self.screen.idle()
         self._log(f'Episodes: right stick held {self.hold:g} s, {self._layout()}')
+
+    def on_label(self, msg):
+        if self.screen is not None and hasattr(self.screen, 'show_footer'):
+            self.screen.show_footer(f'Recording: {msg.data}' if msg.data else '')
 
     def on_stick(self, direction, now=None):
         if direction != self.direction:

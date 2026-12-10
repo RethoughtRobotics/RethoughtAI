@@ -1,12 +1,10 @@
 ---
-# Pose-only SweepTrash deployment. Start teleop with --both --policy --no-gripper.
 robot: baxter
 topics:
   images:
     - {topic: /cameras/left_hand_camera/image/processed, key: observation.images.left}
     - {topic: /cameras/right_hand_camera/image/processed, key: observation.images.right}
-    # the overhead view with the demonstrator removed by live inpainting (scripts/server_inpaint); time: capture
-    # matches each frame to the labels by the raw frame's capture stamp, as in baxter_inpainted.yaml
+    # match each frame to the labels by the raw frame's capture stamp
     - {topic: /cameras/third_eye/color/image_raw_inpainted_lamb/compressed, key: observation.images.third_eye, time: capture}
 trigger:
   light:
@@ -25,7 +23,7 @@ inference:
   home: /vive/right/b_button
   entry_ramp: 1.0
   chunk_size: 32
-  task: Sweep the trash into the dustpan and empty it into the bin  # only if a checkpoint's dataset tasks are unreadable
+  task: Sweep the trash into the dustpan and empty it into the bin
   arms:
     left:
       tcp: /teleop/left/tcp
@@ -65,13 +63,9 @@ inference:
       merge: {type: latest}
       overrides: {num_steps: 10}
     multi_task_dit_bimanual:
-      # SweepTrash DiTs: as the cup DiT's multi_task_dit_absolute (a plan every 4 frames, temporally
-      # ensembled), without a gripper, the plans weighted nearly evenly (ACT's exp(-0.01 i), i = 0 the
-      # oldest): their small strokes disagree from plan to plan, and an even average cancels more of
-      # that than one favouring the newest. A _lead<N>ms dataset already leads its labels, so no
-      # run-time lead is added.
+      # SweepTrash DiTs: as the cup DiT's multi_task_dit_absolute (a plan every 4 frames)
       every: 4
       merge: {type: ensemble, coeff: 0.01}
-      overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
+      overrides: {num_inference_steps: 10, n_action_steps: 31}
       # inpaint: each chunk continues the one playing (inference/inpaint.py), for the teleop's plan input
       inpaint: false

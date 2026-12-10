@@ -40,7 +40,9 @@ def policy_settings(cfg, model_cfg, label_lead=None):
             raise ValueError('bimanual runtime needs shared chunk, engage and engaged topics')
         kind = f'{kind}_bimanual'
     elif cfg.get('arm') == 'both':
-        raise ValueError('arm: both requires a bimanual 28-D state / 14-D action checkpoint')
+        raise ValueError(
+            'arm: both requires a bimanual checkpoint (28-D state / 14-D actions, or 30-D / 16-D with grippers)'
+        )
     if layout == 'absolute' and f'{kind}_absolute' in cfg.get('policies', {}):
         kind = f'{kind}_absolute'
     if kind not in cfg.get('policies', {}):
@@ -285,6 +287,7 @@ def serve(
             adapter=adapter,
             alpha=alpha,
             explore=explore,
+            fast=settings.get('fast', False),
         )
         policy._zero_gripper = no_gripper
     check_merge(settings['merge'], policy.chunk_size, settings.get('every', 1))
@@ -474,8 +477,6 @@ def run(config, episode, model, start_at, player, revision, bag):
 
     model_cfg = model_config(model, revision)
     settings = policy_settings(cfg, model_cfg, trained_lead(model, revision))
-    if cfg.get('arm') == 'both' and start_at:
-        raise click.UsageError('Bimanual shadow playback is not supported; use live cameras')
     effective = {**model_cfg, **settings.get('overrides', {})}
     warning = check_merge(settings['merge'], chunk_length(effective), settings.get('every', 1), cfg['fps'])
     if warning:
@@ -483,24 +484,42 @@ def run(config, episode, model, start_at, player, revision, bag):
     cfg = {**cfg, 'chunk_size': chunk_length(effective)}
     start = None
     if start_at:
-        recorded = load_episode(start_at, cfg['arm'], cfg['fps'])
-        start, first = (recorded.tcp_p[0], recorded.tcp_q[0]), int(recorded.t[0])
+        if cfg.get('arm') == 'both':  # the start needs only the measured TCPs (rollouts and kinesthetic demos alike)
+            from adapter.labels import load_measured
+
+            recorded = load_measured(start_at, ('left', 'right'), cfg['fps'])
+        else:
+            recorded = {cfg['arm']: load_episode(start_at, cfg['arm'], cfg['fps'])}
+        start = {arm: (r.tcp_p[0], r.tcp_q[0]) for arm, r in recorded.items()}
+        first = min(int(r.t[0]) for r in recorded.values())
         click.echo(
             f'Shadow rollout of {start_at}: moving to its start pose '
-            f'{start[0].round(3).tolist()} m (base) first' + (f', then playing {player}' if player else '')
+            + ', '.join(f'{arm} {p.round(3).tolist()}' for arm, (p, _) in start.items())
+            + ' m (base) first'
+            + (f', then playing {player}' if player else '')
         )
+        if cfg.get('arm') != 'both':
+            start = start[cfg['arm']]
     click.echo(
         f'Executing {model_cfg["type"]} chunks from {cfg["chunk"]}, merge {settings["merge"]}. Engage with '
         f'the deadman or `ros2 service call {cfg["engage"]} std_srvs/srv/SetBool "{{data: true}}"`.'
     )
 
     def setup(node):
+        on_start = start_player(node, player, first) if player else None
         if cfg.get('arm') == 'both':
             from inference.bimanual_runtime import BimanualRuntime
+            from inference.policies import bimanual_grippers
 
-            BimanualRuntime(node, cfg, merge=settings['merge'])
+            BimanualRuntime(
+                node,
+                cfg,
+                merge=settings['merge'],
+                start=start,
+                on_start=on_start,
+                grippers=bimanual_grippers(model_cfg),
+            )
             return
-        on_start = start_player(node, player, first) if player else None
         Runtime(node, cfg, merge=settings['merge'], start=start, on_start=on_start)
 
     spin('policy_runtime', setup)

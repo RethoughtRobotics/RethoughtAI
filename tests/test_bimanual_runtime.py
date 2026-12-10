@@ -102,9 +102,9 @@ def joy(value, frame='controller'):
     return msg
 
 
-def make_runtime(cfg=None, merge=None):
+def make_runtime(cfg=None, merge=None, grippers=False):
     node = FakeNode()
-    rt = BimanualRuntime(node, deepcopy(cfg or CFG), merge=merge)
+    rt = BimanualRuntime(node, deepcopy(cfg or CFG), merge=merge, grippers=grippers)
     refresh(node)
     rt._tick()
     return rt, node
@@ -715,3 +715,106 @@ def test_each_arm_publishes_its_timed_path_when_configured():
 
     assert all(node.publisher_types[f'/{name}/path'] is Path for name in ('left', 'right'))
     assert all(rt.arms[name].path_pub is not None for name in ('left', 'right'))
+
+
+def with_grippers(msg, left=(0.0, 0.2, 0.6, 1.0), right=(1.0, 1.0, 0.5, 0.0)):
+    """`msg` (chunk()) carrying each arm's gripper per point, as a checkpoint with grippers plans it."""
+    msg.joint_trajectory.joint_names = ['left_gripper', 'right_gripper']
+    for point, lg, rg in zip(msg.multi_dof_joint_trajectory.points, left, right, strict=True):
+        msg.joint_trajectory.points.append(
+            JointTrajectoryPoint(positions=[lg, rg], time_from_start=point.time_from_start)
+        )
+    return msg
+
+
+def test_gripper_runtime_publishes_each_arms_planned_gripper_as_its_trigger():
+    rt, node = make_runtime(grippers=True)
+    assert Float32 in node.publisher_types.values()
+    engage(rt, node)
+    deliver(node, with_grippers(chunk(node.time)))
+    left, right = rt.arms.values()
+    assert np.allclose(left.chunks[0].triggers, [0.0, 0.2, 0.6, 1.0])
+    assert np.allclose(right.chunks[0].triggers, [1.0, 1.0, 0.5, 0.0])
+    for _ in range(12):  # 0.48 s into the plan: the right gripper's plan has started to open (1.0 until 0.2 s)
+        rt._tick()
+        node.time += 0.04
+        refresh(node)
+    rt._tick()
+    for name in ('left', 'right'):
+        triggers = [m.data for m in node.publishers[CFG['arms'][name]['trigger']]]
+        assert triggers and all(0.0 <= v <= 1.0 for v in triggers)
+    # the left gripper closes along its plan while the right one opens
+    assert node.publishers[CFG['arms']['left']['trigger']][-1].data > 0.0
+    assert node.publishers[CFG['arms']['right']['trigger']][-1].data < 1.0
+
+
+def test_pose_only_runtime_refuses_plans_with_grippers_and_never_publishes_a_trigger():
+    rt, node = make_runtime()
+    engage(rt, node)
+    deliver(node, with_grippers(chunk(node.time)))
+    assert all(not arm.chunks for arm in rt.arms.values())
+    assert Float32 not in node.publisher_types.values()
+
+
+def test_gripper_runtime_refuses_plans_without_grippers_or_with_mismatched_points():
+    rt, node = make_runtime(grippers=True)
+    engage(rt, node)
+    deliver(node, chunk(node.time))  # pose only
+    short = with_grippers(chunk(node.time))
+    short.joint_trajectory.points.pop()  # one gripper point fewer than the poses
+    deliver(node, short)
+    renamed = with_grippers(chunk(node.time))
+    renamed.joint_trajectory.joint_names = ['left_finger', 'right_finger']
+    deliver(node, renamed)
+    assert all(not arm.chunks for arm in rt.arms.values())
+
+
+def button(pressed):
+    return DigitalIOState(state=int(pressed))
+
+
+def triggers(node, name):
+    return [m.data for m in node.publishers[CFG['arms'][name]['trigger']]]
+
+
+def run_for(rt, node, seconds):
+    for _ in range(round(seconds / 0.04)):
+        rt._tick()
+        node.time += 0.04
+        refresh(node)
+    rt._tick()
+
+
+def test_the_operators_gripper_button_wins_until_a_plan_made_after_its_release():
+    """The bag 20261209_205731 (left arm, 152 s): closed by hand on the crate, then reopened by a plan made before."""
+    rt, node = make_runtime(grippers=True)
+    engage(rt, node)
+    plan_open = (0.0, 0.0, 0.0, 0.0)
+    deliver(node, with_grippers(chunk(node.time), left=plan_open))
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == pytest.approx(0.0)
+    close = '/robot/digital_io/left_upper_button/state'
+    node.send(close, button(True))  # held: the operator's close wins over the plan's open
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == 1.0
+    released = node.time
+    node.send(close, button(False))
+    deliver(node, with_grippers(chunk(released - 0.05), left=plan_open))  # observed before the release: ignored
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == 1.0
+    assert triggers(node, 'right')[-1] < 1.0  # the other arm stays the policy's
+    deliver(node, with_grippers(chunk(node.time), left=(0.7, 0.7, 0.7, 0.7)))  # observed after: the policy's again
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == pytest.approx(0.7, abs=1e-6)
+
+
+def test_the_operators_gripper_holds_while_the_runtime_is_released_by_a_cuff():
+    rt, node = make_runtime(grippers=True)
+    engage(rt, node)
+    deliver(node, with_grippers(chunk(node.time), left=(0.0, 0.0, 0.0, 0.0)))
+    run_for(rt, node, 0.1)
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))  # squeezed: the run releases
+    node.send('/robot/digital_io/left_upper_button/state', button(True))
+    node.send('/robot/digital_io/left_upper_button/state', button(False))
+    run_for(rt, node, 0.2)
+    assert triggers(node, 'left')[-1] == 1.0  # the hold resends the operator's close, not the last plan's open

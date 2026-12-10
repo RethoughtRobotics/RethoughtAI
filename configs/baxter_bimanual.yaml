@@ -1,8 +1,11 @@
 ---
-# Pose-only SweepTrash deployment. Start teleop with --both --policy --no-gripper.
+# Two-arm deployment. Pose-only checkpoints (the sweep): teleop --both --policy --no-gripper. Checkpoints with
+# grippers (30-D state, 16-D actions): teleop --both --policy, which commands each gripper from its trigger topic.
 robot: baxter
 topics:
   images:
+    # brightness: each pixel times it for the policy only (recordings unchanged), e.g. brightness: 1.5 on a dark wrist
+    # camera; unset, the image as it comes.
     - {topic: /cameras/left_hand_camera/image/processed, key: observation.images.left}
     - {topic: /cameras/right_hand_camera/image/processed, key: observation.images.right}
     - {topic: /cameras/third_eye/color/image_raw, key: observation.images.third_eye}
@@ -29,12 +32,10 @@ inference:
       tcp: /teleop/left/tcp
       target: /policy/left/target
       path: /policy/left/path  # timed plan per step, for the teleop's --input trajectory (feedforward)
-      trigger: /policy/left/trigger  # interface only: no gripper commands published
+      trigger: /policy/left/trigger  # the gripper plan of a checkpoint with grippers; pose-only: nothing published
       home: /vive/right/b_button
       cuff: /robot/digital_io/left_lower_cuff/state
-      # brush arm: plans 35 mm lower, so it presses on the table as the demonstrator did (the servo stops short of a
-      # goal below the surface)
-      offset: [0.0, 0.0, -0.035]
+      offset: [0.0, 0.0, 0.0]  # brush arm: no offset (the base model needed -0.03: its plans ran about 3 cm above the table)
     right:
       tcp: /teleop/right/tcp
       target: /policy/right/target
@@ -66,13 +67,14 @@ inference:
       merge: {type: latest}
       overrides: {num_steps: 10}
     multi_task_dit_bimanual:
-      # SweepTrash DiTs: as the cup DiT's multi_task_dit_absolute (a plan every 4 frames, temporally
-      # ensembled), without a gripper, the plans weighted nearly evenly (ACT's exp(-0.01 i), i = 0 the
-      # oldest): their small strokes disagree from plan to plan, and an even average cancels more of
-      # that than one favouring the newest. A _lead<N>ms dataset already leads its labels, so no
-      # run-time lead is added.
-      every: 4
-      merge: {type: ensemble, coeff: 0.01}
-      overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
+      # SweepTrash DiTs: a plan every 20 steps, played as sent, each continuing the one playing (inpaint):
+      # a stroke runs most of its length before the next plan takes over. Replanned more often, only each
+      # plan's slow start runs; played to the end, its fast tail flings the cubes. A _lead<N>ms dataset
+      # already leads its labels, so no run-time lead is added.
+      every: 20
+      merge: {type: latest}
+      overrides: {num_inference_steps: 50, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
+      # fast: fp16 encoder, the DDPM loop as one CUDA graph (inference/fast_dit.py): 50 steps in the time 10 took
+      fast: true
       # inpaint: each chunk continues the one playing (inference/inpaint.py), for the teleop's plan input
-      inpaint: false
+      inpaint: true
