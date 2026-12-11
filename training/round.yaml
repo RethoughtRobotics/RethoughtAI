@@ -1,0 +1,41 @@
+---
+# A correction round, by the one rule: continue a working model on its own data plus the round's new data.
+#   training/run.py start training/round.yaml RUN --set extra.dataset=... --set extra.revision=... [--on sheep]
+# The rule: start from the stable (undecayed) weights of the last round that worked on the robot; 10% of each batch
+# is the round's new human-driven frames (corrections: the driven frames only; demos: every frame), 90% replays all
+# earlier data at its natural proportion; 10 passes over the new frames set the steps (passes x new / 9.6); a 10%
+# linear decay branch at the end, whose model is the one run on the robot.
+# Every key under `train` is a flag of the `train` command (src/training/training/train.py), given as it is.
+
+init_from: andnetdeboer/multitaskdit_SweepCubesKin151_inpainted_wsd1e4lin_dinov3abc_wristaug_vlr01_60k_runpod2_s0
+init_revision: 000464c4a0142232c401bf966bd105a153dad286
+dataset: andnetdeboer/SweepCubesKin151_measured_lead6_inpainted  # the base demos, replayed
+revision: de1046c43cc9b52bd0bedf23bbff0fed31207bd0
+extra:  # the round's data: earlier rounds first, its own episodes last (corrections_share_episodes names them)
+  dataset: andnetdeboer/SweepCorrections_base_trash_nogripper_measured_lead6_inpainted  # 28-D, as the sweep base
+  revision: 56d910a80fb757b8283569d7b6c326e301f0dc7e
+hub_owner: andnetdeboer
+
+train:
+  policy_type: multi_task_dit
+  actions: raw  # bimanual models
+  replay: 0.9
+  passes: 10
+  corrections_interventions_only: true  # the loss only on the steps a person drove
+  corrections_share_episodes:  # the new episodes of the extra dataset; empty: all of it is new
+  augment: abc
+  augment_geometric: [observation.images.third_eye, observation.images.left, observation.images.right]
+  warmup_steps: 250
+  lr: 0.0003
+  vision_lr_multiplier: 0.1
+  schedule: wsd
+  decay_frac: 0.1
+  decay_shape: linear
+  batch_size: 96
+  seed: 0
+  save_freq: 100000  # the stable and decayed models are saved at the end
+  val_freq: 500
+  log_freq: 100
+  num_workers: 10
+  compile: true
+  wandb_project: rethoughtai-dit-measured

@@ -163,9 +163,9 @@ def job_script(
             extra['dataset'],
             '--corrections_dir',
             extra_dir.replace('$DATA', '$LOCAL'),
-            '--corrections_weight',
-            str(extra['weight']),
         ]
+        if 'weight' in extra:  # a fixed sampling weight; a round recipe sets its mix by replay and passes instead
+            command += ['--corrections_weight', str(extra['weight'])]
     train = dict(recipe['train'])
     if smoke:
         train.update(
@@ -190,8 +190,9 @@ def job_script(
 # Training job {run}: written by rethought_ai training/run.py; meta.json beside it is its record.
 set -uo pipefail
 {chr(10).join(setup)}
-# The one environment (rethought_ai uv.lock, train group): refuse to train if it no longer matches the lock.
-(cd {env} && {uv} sync --frozen --no-install-project --no-dev --group train --check) || exit 3
+# The one environment (rethought_ai uv.lock, train group), brought to the lock before training: `--check` reads
+# decord's cp36 wheel as changed even right after a build, so it can never pass.
+(cd {env} && {uv} sync --frozen --no-install-project --no-dev --group train) || exit 3
 export PATH={env}/.venv/bin:$PATH PYTHONUNBUFFERED=1
 export LD_LIBRARY_PATH={env}/.venv/lib/python3.12/site-packages/nvidia/npp/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}
 python -c "import torch, transformers, lerobot; print('environment:', 'torch', torch.__version__, 'transformers', transformers.__version__)"
