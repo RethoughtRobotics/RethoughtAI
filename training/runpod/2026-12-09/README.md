@@ -26,6 +26,7 @@ Evening runs:
 | crate_r2.sh, crate_r2_push.py, crate_r2_launch.sh | multitaskdit_MoveCrate_r2corr9_replay75_p10_s0 (and its decayed _d<step>): round 2 from round 1 fast's stable weights, 9 new corrections, --replay 0.75 --passes 10 (rethought_lerobot d48202a3) |
 | crate_r2b.sh, crate_r2b_push.py, crate_r2b_launch.sh | multitaskdit_MoveCrate_r2corr9_replay90_p10_s0 (and its decayed _d<step>): round 2 at --replay 0.9 --passes 10, after 0.75 made the approach worse on the robot (rethought_lerobot d48202a3) |
 | crate_r3.sh, crate_r3_push.py, crate_r3_launch.sh | multitaskdit_MoveCrate_r3corr7_replay90_p10_s0 (and its decayed _d<step>): round 3 from round 2b's stable weights, 7 new corrections (episodes 28-34 of MoveCrateCorrections_r1r2r3), --replay 0.9 --passes 10 (rethought_lerobot d48202a3) |
+| crate_chain.sh, crate_chain_push.py, crate_chain_launch.sh | multitaskdit_MoveCrate_rule_r{2corr9,3corr7,4corr9}_replay90_p10_s0 (and decayed _d<step>): rounds 2 to 4 retrained by one rule (10% new, 10 passes) on round 1 slow, each from the previous stable weights, with the merged dataset ending at that round (r1r2, r1r2r3, r1r2r3r4) |
 
 Training time per model (from the log's `Schedule:` line, training starting, to the checkpoint's save; pod startup,
 downloads and pushes not included). Each model also carries it on the Hub as training.json, written by the trainer
