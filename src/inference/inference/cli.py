@@ -287,7 +287,6 @@ def serve(
             adapter=adapter,
             alpha=alpha,
             explore=explore,
-            fast=settings.get('fast', False),
         )
         policy._zero_gripper = no_gripper
     check_merge(settings['merge'], policy.chunk_size, settings.get('every', 1))
