@@ -4,9 +4,9 @@
 
 Record, adapt and run robot learning policies on ROS 2.
 
-<a href="https://andnet-deboer.github.io/projects/baxter-continual-learning/"><img src="assets/overview.jpg" alt="Project overview video: teaching Baxter by hand, live inpainting, policy rollouts and corrections" width="100%" /></a>
+<a href="https://andnet-deboer.github.io/assets/images/projects/bringbackbaxter/overview-web.mp4"><img src="assets/overview.jpg" alt="Project overview video: teaching Baxter by hand, live inpainting, policy rollouts and corrections" width="100%" /></a>
 
-<sub>Click to watch the project overview video.</sub>
+<sub>Click to watch the project overview video, or read the <a href="https://andnet-deboer.github.io/projects/baxter-continual-learning/">project page</a>.</sub>
 
 </div>
 
