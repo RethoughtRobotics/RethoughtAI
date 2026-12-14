@@ -4,7 +4,9 @@
 
 Record, adapt and run robot learning policies on ROS 2.
 
-<img src="assets/overview.png" alt="Record, adapt, train, infer" width="100%" />
+<img src="assets/crate_rollout.webp" alt="Baxter moving a crate with a trained policy" width="100%" />
+
+<sub>Baxter running a Multi-Task DiT policy trained with RethoughtAI (overhead camera, 6x speed).</sub>
 
 </div>
 
