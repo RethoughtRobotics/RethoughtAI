@@ -51,5 +51,10 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_Move_The_Pepsi_Box_gripper_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_20k_s0"
   },
+  "finished": "2026-12-15T06:05:10+00:00",
+  "exit_code": 1,
+  "final_loss": null,
+  "training_episodes": 30,
+  "models": [],
   "job": "3439371"
 }
