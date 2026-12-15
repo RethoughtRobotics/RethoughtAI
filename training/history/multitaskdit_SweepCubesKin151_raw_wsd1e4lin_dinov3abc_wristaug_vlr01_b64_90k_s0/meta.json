@@ -1,0 +1,54 @@
+{
+  "run": "multitaskdit_SweepCubesKin151_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_90k_s0",
+  "recipe": "base.yaml",
+  "config": {
+    "dataset": "andnetdeboer/SweepCubesKin151_measured_lead6",
+    "revision": "8ab3ed2fc24dbee443670b7cd38b14aea0b8dbc2",
+    "hub_owner": "andnetdeboer",
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "raw",
+      "vision_encoder": "dinov3",
+      "augment": "abc",
+      "augment_geometric": [
+        "observation.images.third_eye",
+        "observation.images.left",
+        "observation.images.right"
+      ],
+      "lr": 0.0001,
+      "schedule": "wsd",
+      "decay_at": [
+        45000,
+        90000
+      ],
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "steps": 90000,
+      "batch_size": 64,
+      "seed": 0,
+      "train_episodes": null,
+      "val_episodes": [],
+      "save_freq": 7500,
+      "val_freq": 3000,
+      "log_freq": 100,
+      "num_workers": 8,
+      "wandb_project": "rethoughtai-dit-measured",
+      "compile": true,
+      "vision_lr_multiplier": 0.1
+    }
+  },
+  "command": "python -m training.train --dataset_repo_id andnetdeboer/SweepCubesKin151_measured_lead6 --dataset_dir $LOCAL/SweepCubesKin151_measured_lead6@8ab3ed2fc24dbee443670b7cd38b14aea0b8dbc2 --video_backend torchcodec --output_dir $RUN_DIR/output --wandb_name multitaskdit_SweepCubesKin151_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_90k_s0 --ckpt_repo_id andnetdeboer/multitaskdit_SweepCubesKin151_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_90k_s0_ckpt --policy_type multi_task_dit --actions raw --vision_encoder dinov3 --augment abc --augment_geometric observation.images.third_eye observation.images.left observation.images.right --lr 0.0001 --schedule wsd --decay_at 45000 90000 --decay_frac 0.1 --decay_shape linear --steps 90000 --batch_size 64 --seed 0 --save_freq 7500 --val_freq 3000 --log_freq 100 --num_workers 8 --wandb_project rethoughtai-dit-measured --compile --vision_lr_multiplier 0.1",
+  "code": {
+    "rethought_lerobot": "8acdcd632043e794bb729bd7cc627962e00c793b",
+    "rethought_ai": "c34af1fed5584427f5412196026ad0b50ca5385e",
+    "environment": "565f99bfee3b",
+    "recipe_committed": true
+  },
+  "server": "sheep",
+  "submitted": "2026-12-15T07:09:33+00:00",
+  "wandb": {
+    "project": "rethoughtai-dit-measured",
+    "name": "multitaskdit_SweepCubesKin151_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_90k_s0"
+  },
+  "job": "2642114"
+}
