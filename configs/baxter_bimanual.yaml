@@ -35,6 +35,7 @@ inference:
       trigger: /policy/left/trigger  # the gripper plan of a checkpoint with grippers; pose-only: nothing published
       home: /vive/right/b_button
       cuff: /robot/digital_io/left_lower_cuff/state
+      steering: /teleop/left/steering  # BaxterSDK --steer or --stiffness: a squeeze is no correction
       offset: [0.0, 0.0, 0.0]  # brush arm: no offset (the base model needed -0.03: its plans ran about 3 cm above the table)
     right:
       tcp: /teleop/right/tcp
@@ -43,6 +44,7 @@ inference:
       trigger: /policy/right/trigger
       home: /vive/left/b_button
       cuff: /robot/digital_io/right_lower_cuff/state
+      steering: /teleop/right/steering  # BaxterSDK --steer or --stiffness: a squeeze is no correction
   deadman:
     topic: /libsurvive/joy
     frame_id: LHR-12D31191
