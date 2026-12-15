@@ -1,0 +1,67 @@
+{
+  "run": "multitaskdit_MoveCrate_raw_b64_rule_r2corr9_replay90_p10_s0",
+  "recipe": "round.yaml",
+  "config": {
+    "init_from": "andnetdeboer/multitaskdit_MoveCrate_raw_b64_r1corr19_share10_20850_s0",
+    "init_revision": "94749831f66924368f6c3e1623f0d26a050c4fc1",
+    "dataset": "andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6",
+    "revision": "7acab4de7b6a879b3437c84de5c58bd6c1f3ee26",
+    "extra": {
+      "dataset": "andnetdeboer/MoveCrateCorrections_r1r2_measured_lead6",
+      "revision": "30014df353777630b28ba797a37b4f6d141a6d04"
+    },
+    "hub_owner": "andnetdeboer",
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "raw",
+      "replay": 0.9,
+      "passes": 10,
+      "corrections_interventions_only": true,
+      "corrections_share_episodes": [
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ],
+      "augment": "abc",
+      "augment_geometric": [
+        "observation.images.third_eye",
+        "observation.images.left",
+        "observation.images.right"
+      ],
+      "warmup_steps": 250,
+      "lr": 0.0003,
+      "vision_lr_multiplier": 0.1,
+      "schedule": "wsd",
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "batch_size": 64,
+      "seed": 0,
+      "save_freq": 100000,
+      "val_freq": 500,
+      "log_freq": 100,
+      "num_workers": 10,
+      "compile": true,
+      "wandb_project": "rethoughtai-dit-measured"
+    }
+  },
+  "command": "python -m training.train --dataset_repo_id andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6 --dataset_dir $LOCAL/Move_The_Pepsi_Box_gripper_measured_lead6@7acab4de7b6a879b3437c84de5c58bd6c1f3ee26 --video_backend torchcodec --output_dir $RUN_DIR/output --wandb_name multitaskdit_MoveCrate_raw_b64_rule_r2corr9_replay90_p10_s0 --ckpt_repo_id andnetdeboer/multitaskdit_MoveCrate_raw_b64_rule_r2corr9_replay90_p10_s0_ckpt --init_from $DATA/multitaskdit_MoveCrate_raw_b64_r1corr19_share10_20850_s0@94749831f66924368f6c3e1623f0d26a050c4fc1 --corrections_repo_id andnetdeboer/MoveCrateCorrections_r1r2_measured_lead6 --corrections_dir $LOCAL/MoveCrateCorrections_r1r2_measured_lead6@30014df353777630b28ba797a37b4f6d141a6d04 --policy_type multi_task_dit --actions raw --replay 0.9 --passes 10 --corrections_interventions_only --corrections_share_episodes 19 20 21 22 23 24 25 26 27 --augment abc --augment_geometric observation.images.third_eye observation.images.left observation.images.right --warmup_steps 250 --lr 0.0003 --vision_lr_multiplier 0.1 --schedule wsd --decay_frac 0.1 --decay_shape linear --batch_size 64 --seed 0 --save_freq 100000 --val_freq 500 --log_freq 100 --num_workers 10 --compile --wandb_project rethoughtai-dit-measured",
+  "code": {
+    "rethought_lerobot": "8acdcd632043e794bb729bd7cc627962e00c793b",
+    "rethought_ai": "80ddeb2dbe1ef80f69df2d756f19716c51b49147",
+    "environment": "565f99bfee3b",
+    "recipe_committed": true
+  },
+  "server": "lab",
+  "submitted": "2026-12-15T20:51:51+00:00",
+  "wandb": {
+    "project": "rethoughtai-dit-measured",
+    "name": "multitaskdit_MoveCrate_raw_b64_rule_r2corr9_replay90_p10_s0"
+  },
+  "job": "2454687"
+}
