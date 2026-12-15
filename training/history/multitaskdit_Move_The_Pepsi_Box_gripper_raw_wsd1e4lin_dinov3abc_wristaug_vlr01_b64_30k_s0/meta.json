@@ -1,0 +1,55 @@
+{
+  "run": "multitaskdit_Move_The_Pepsi_Box_gripper_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_30k_s0",
+  "recipe": "base.yaml",
+  "config": {
+    "dataset": "andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6",
+    "revision": "7acab4de7b6a879b3437c84de5c58bd6c1f3ee26",
+    "hub_owner": "andnetdeboer",
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "raw",
+      "vision_encoder": "dinov3",
+      "augment": "abc",
+      "augment_geometric": [
+        "observation.images.third_eye",
+        "observation.images.left",
+        "observation.images.right"
+      ],
+      "lr": 0.0001,
+      "schedule": "wsd",
+      "decay_at": [
+        15000,
+        30000
+      ],
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "steps": 30000,
+      "batch_size": 64,
+      "seed": 0,
+      "train_episodes": null,
+      "val_episodes": [],
+      "save_freq": 15000,
+      "val_freq": 3000,
+      "log_freq": 100,
+      "num_workers": 10,
+      "wandb_project": "rethoughtai-dit-measured",
+      "compile": true,
+      "warmup_steps": 1000,
+      "vision_lr_multiplier": 0.1
+    }
+  },
+  "command": "python -m training.train --dataset_repo_id andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6 --dataset_dir $LOCAL/Move_The_Pepsi_Box_gripper_measured_lead6@7acab4de7b6a879b3437c84de5c58bd6c1f3ee26 --video_backend torchcodec --output_dir $RUN_DIR/output --wandb_name multitaskdit_Move_The_Pepsi_Box_gripper_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_30k_s0 --ckpt_repo_id andnetdeboer/multitaskdit_Move_The_Pepsi_Box_gripper_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_30k_s0_ckpt --policy_type multi_task_dit --actions raw --vision_encoder dinov3 --augment abc --augment_geometric observation.images.third_eye observation.images.left observation.images.right --lr 0.0001 --schedule wsd --decay_at 15000 30000 --decay_frac 0.1 --decay_shape linear --steps 30000 --batch_size 64 --seed 0 --save_freq 15000 --val_freq 3000 --log_freq 100 --num_workers 10 --wandb_project rethoughtai-dit-measured --compile --warmup_steps 1000 --vision_lr_multiplier 0.1",
+  "code": {
+    "rethought_lerobot": "8acdcd632043e794bb729bd7cc627962e00c793b",
+    "rethought_ai": "e3a2931e9cb9d06bf19e4dff4b5db01ae1409490",
+    "environment": "565f99bfee3b",
+    "recipe_committed": true
+  },
+  "server": "lab",
+  "submitted": "2026-12-15T07:32:31+00:00",
+  "wandb": {
+    "project": "rethoughtai-dit-measured",
+    "name": "multitaskdit_Move_The_Pepsi_Box_gripper_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_30k_s0"
+  },
+  "job": "3528090"
+}
