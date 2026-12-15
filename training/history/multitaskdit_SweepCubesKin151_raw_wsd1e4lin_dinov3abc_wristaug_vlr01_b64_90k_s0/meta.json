@@ -50,5 +50,10 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_SweepCubesKin151_raw_wsd1e4lin_dinov3abc_wristaug_vlr01_b64_90k_s0"
   },
-  "job": "2642114"
+  "job": "2642114",
+  "finished": "2026-12-15T18:59:32+00:00",
+  "exit_code": 1,
+  "final_loss": 0.0062,
+  "training_episodes": 151,
+  "models": []
 }
