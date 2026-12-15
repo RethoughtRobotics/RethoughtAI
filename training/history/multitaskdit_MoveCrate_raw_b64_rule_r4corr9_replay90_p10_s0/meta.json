@@ -63,5 +63,14 @@
     "project": "rethoughtai-dit-measured",
     "name": "multitaskdit_MoveCrate_raw_b64_rule_r4corr9_replay90_p10_s0"
   },
-  "job": "405992"
+  "job": "405992",
+  "finished": "2026-12-15T23:36:55+00:00",
+  "exit_code": 0,
+  "final_loss": 0.0069,
+  "training_episodes": 30,
+  "models": [
+    "andnetdeboer/multitaskdit_MoveCrate_raw_b64_rule_r4corr9_replay90_p10_s0",
+    "andnetdeboer/multitaskdit_MoveCrate_raw_b64_rule_r4corr9_replay90_p10_s0_d3317"
+  ],
+  "checkpoints": "andnetdeboer/multitaskdit_MoveCrate_raw_b64_rule_r4corr9_replay90_p10_s0_ckpt"
 }
