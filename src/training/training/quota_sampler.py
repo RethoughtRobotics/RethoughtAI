@@ -40,8 +40,10 @@ class QuotaSampler(torch.utils.data.Sampler[list[int]]):
         frames = torch.as_tensor(list(frames), dtype=torch.long)
         if not len(frames) or passes <= 0:
             raise ValueError('need frames and passes > 0')
-        for _ in range(passes):
-            self._owed.append(frames[torch.randperm(len(frames), generator=self.generator)])
+        whole, part = divmod(passes, 1)
+        for share in [1.0] * int(whole) + ([part] if part else []):  # a fractional pass draws that share of frames
+            order = frames[torch.randperm(len(frames), generator=self.generator)]
+            self._owed.append(order[: max(1, round(share * len(frames)))])
         self.old = torch.cat([self.old, frames])
         self._recent = torch.cat([self._recent, frames])
 

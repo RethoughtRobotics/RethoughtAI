@@ -59,6 +59,12 @@ def test_decay_batches_draw_their_new_part_from_the_frames_since_the_last_decay(
         s.decay(1)  # nothing added since
 
 
+def test_fractional_passes_draw_that_share_of_a_last_pass():
+    s = QuotaSampler(old=range(5), replay=0.0, batch_size=4)
+    s.add(range(100, 120), passes=2.5)
+    assert s.owed == 50
+
+
 def test_replay_draws_only_frames_trained_so_far():
     s = QuotaSampler(old=range(5), replay=0.5, batch_size=4, generator=torch.Generator().manual_seed(2))
     s.add([10, 11], passes=50)
