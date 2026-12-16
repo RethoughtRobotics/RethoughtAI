@@ -4,7 +4,9 @@ that plans them.
 Only the coordinator owns ROS callbacks and a timer. Arm runtimes never create services, subscriptions or timers,
 and create a gripper (trigger) publisher only with `grippers`: Runtime also writes the trigger on its own (open on
 stop and home), which must never reach the grippers of a pose-only run. A cuff correction is a release of the whole
-run, not Runtime's independent single-arm re-anchoring.
+run, not Runtime's independent single-arm re-anchoring. While an arm's teleop steers (`steering`, BaxterSDK
+run_teleop.sh --steer or --stiffness: a squeeze moves or softens the playing plan, position control kept), its squeeze
+is no correction and the run goes on, as Runtime's `correcting` rule.
 """
 
 import pathlib
@@ -112,7 +114,9 @@ class BimanualRuntime:
         if self.deadman_button < 0:
             raise ValueError('deadman button must be nonnegative')
         self.alive = -np.inf if deadman.get('alive') else np.inf
-        self.cuffs = {'left': False, 'right': False}
+        self.cuffs = {'left': False, 'right': False}  # squeezed and not steered: a correction that releases the run
+        self._squeezed = {'left': False, 'right': False}
+        self._steering = {'left': False, 'right': False}
         # An arm's `offset` (m, base frame) shifts every plan point: the playback servo stops short of a goal the
         # demonstrator reached by pressing (a brush on the table), so a goal set deeper presses harder.
         self.offsets = {}
@@ -167,6 +171,10 @@ class BimanualRuntime:
             if arm_cfg.get('cuff'):
                 node.create_subscription(
                     DigitalIOState, arm_cfg['cuff'], lambda msg, name=name: self._on_cuff(name, msg), 10
+                )
+            if arm_cfg.get('steering'):
+                node.create_subscription(
+                    Bool, arm_cfg['steering'], lambda msg, name=name: self._on_steering(name, msg), 10
                 )
             if grippers:  # the cuff's dash (upper) closes the gripper, its circle (lower) opens it, as the teleop's
                 for button, value in (('upper', 1.0), ('lower', 0.0)):
@@ -274,8 +282,16 @@ class BimanualRuntime:
             arm.hand_held, arm.hand_released = False, self._now()
 
     def _on_cuff(self, name, msg):
+        self._squeezed[name] = bool(msg.state)
+        self._update_cuffs()
+
+    def _on_steering(self, name, msg):
+        self._steering[name] = bool(msg.data)
+        self._update_cuffs()
+
+    def _update_cuffs(self):
         previous = any(self.cuffs.values())
-        self.cuffs[name] = bool(msg.state)
+        self.cuffs = {name: self._squeezed[name] and not self._steering[name] for name in self.cuffs}
         if previous or any(self.cuffs.values()):
             self._release(self._now(), reset_settle=True)
 

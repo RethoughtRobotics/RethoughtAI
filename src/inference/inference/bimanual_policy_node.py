@@ -10,7 +10,9 @@ Only the worker calls/reset the model; callbacks never wait for inference.
 
 With `inpaint`, each chunk continues the last one published (inpaint.py): its steps due while it is
 computed (the last inference time, plus a step) are frozen to the last chunk and the rest of their
-overlap is pulled toward it, so a new chunk does not disagree with the one being played.
+overlap is pulled toward it, so a new chunk does not disagree with the one being played. A chunk observed
+after a squeeze (a steered one, which the run plays on) starts fresh: the hand moved the arm off the last
+chunk, and continuing it from there plans a swing back to where the arm no longer is.
 """
 
 import os
@@ -107,7 +109,10 @@ class BimanualPolicyNode:
         self.quaternions = {arm: None for arm in ARMS}
         reference = getattr(policy, 'quaternion_reference', None) or {}
         self.references = {arm: unit_quaternion(reference.get(arm)) for arm in ARMS}
-        self.cuffs = {arm: False for arm in ARMS}
+        self.cuffs = {arm: False for arm in ARMS}  # squeezed and not steered (BimanualRuntime's rule)
+        self._squeezed = {arm: False for arm in ARMS}
+        self.squeezed_at = -np.inf  # receive time of the last squeezed cuff state, for inpaint
+        self._steering = {arm: False for arm in ARMS}
         # A checkpoint with grippers (policies.bimanual_grippers) sees each gripper's measured opening and plans it;
         # its plans carry them as joint_trajectory left_gripper/right_gripper, 0 open .. 1 closed.
         self.grippers = bool(getattr(policy, 'grippers', False))
@@ -125,6 +130,10 @@ class BimanualPolicyNode:
             if arm_cfg.get('cuff'):
                 node.create_subscription(
                     DigitalIOState, arm_cfg['cuff'], lambda msg, arm=arm: self._on_cuff(arm, msg), 10
+                )
+            if arm_cfg.get('steering'):
+                node.create_subscription(
+                    Bool, arm_cfg['steering'], lambda msg, arm=arm: self._on_steering(arm, msg), 10
                 )
             if self.grippers:  # position 0 closed .. 100 open %, as the dataset's 1 - position / 100
                 node.create_subscription(
@@ -170,12 +179,23 @@ class BimanualPolicyNode:
 
     def _on_cuff(self, arm, msg):
         with self.lock:
-            value = bool(msg.state)
-            if value != self.cuffs[arm]:
-                self.cuffs[arm] = value
-                if value:
-                    self.engaged = False
-                self._invalidate_locked()
+            self._squeezed[arm] = bool(msg.state)
+            if msg.state:
+                self.squeezed_at = self._now()
+            self._update_cuff_locked(arm)
+
+    def _on_steering(self, arm, msg):
+        with self.lock:
+            self._steering[arm] = bool(msg.data)
+            self._update_cuff_locked(arm)
+
+    def _update_cuff_locked(self, arm):
+        value = self._squeezed[arm] and not self._steering[arm]
+        if value != self.cuffs[arm]:
+            self.cuffs[arm] = value
+            if value:
+                self.engaged = False
+            self._invalidate_locked()
 
     def _store(self, name, value):
         with self.lock:
@@ -317,8 +337,9 @@ class BimanualPolicyNode:
 
     def _known(self, t):
         """(known, weights) for a chunk observed at t: the last chunk at t, t + dt, ... while it lasts,
-        frozen over the steps due before this one can be published, None without a last chunk."""
-        if self.last is None:
+        frozen over the steps due before this one can be published, None without a last chunk or after a
+        squeeze since it was observed."""
+        if self.last is None or self.squeezed_at >= self.last[0]:
             return None
         t0, last = self.last
         steps = (t - t0) / self.dt + np.arange(len(last))

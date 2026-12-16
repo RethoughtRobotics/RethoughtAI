@@ -833,3 +833,17 @@ def test_home_opens_the_held_gripper_so_the_last_plan_never_closes_it_again():
     assert not rt.engaged
     for name in ('left', 'right'):
         assert triggers(node, name)[-1] == 0.0
+
+
+def test_a_steered_cuff_keeps_the_run_and_an_unsteered_one_releases_it():
+    cfg = deepcopy(CFG)
+    for name, arm in cfg['arms'].items():
+        arm['steering'] = f'/{name}/steering'
+    rt, node = make_runtime(cfg)
+    engage(rt, node)
+    node.send('/left/steering', Bool(data=True))
+    node.send(cfg['arms']['left']['cuff'], DigitalIOState(state=1))
+    rt._tick()
+    assert rt.engaged and not rt.correcting
+    node.send('/left/steering', Bool(data=False))  # the slider reached zero-g while held: now a correction
+    assert rt.correcting and not rt.engaged
