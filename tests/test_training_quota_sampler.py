@@ -65,13 +65,19 @@ def test_fractional_passes_draw_that_share_of_a_last_pass():
     assert s.owed == 50
 
 
+def test_revisit_owes_one_pass_over_everything():
+    s = QuotaSampler(old=range(10), replay=0.0, batch_size=5, generator=torch.Generator().manual_seed(4))
+    s.revisit()
+    assert sorted(i for b in s for i in b) == list(range(10))
+
+
 def test_replay_draws_only_frames_trained_so_far():
     s = QuotaSampler(old=range(5), replay=0.5, batch_size=4, generator=torch.Generator().manual_seed(2))
     s.add([10, 11], passes=50)
     assert {i for b in take(s, 50) for i in b} <= set(range(5)) | {10, 11}
 
 
-@pytest.mark.parametrize('kwargs', [dict(replay=1.0), dict(replay=-0.1), dict(replay=0.5, old=[]), dict(batch_size=0)])
+@pytest.mark.parametrize('kwargs', [dict(replay=1.0), dict(replay=-0.1), dict(batch_size=0)])
 def test_invalid_arguments(kwargs):
     args = dict(old=range(5), replay=0.5, batch_size=4) | kwargs
     with pytest.raises(ValueError):

@@ -1083,14 +1083,30 @@ def train(args):
         return loss, output_dict
 
     if args.live_dir:
-        if corrections is None or args.passes is None:
-            raise SystemExit('--live_dir: needs the corrections dataset (replayed) and --passes')
+        if args.passes is None:
+            raise SystemExit('--live_dir: needs --passes')
+
+        def demo_set(episodes, repo_id, root):
+            # A demonstration episode: every frame a person's, as the training set's are.
+            base = LeRobotDataset(
+                repo_id=repo_id,
+                root=root,
+                delta_timestamps=delta_timestamps,
+                episodes=episodes,
+                video_backend=args.video_backend,
+                return_uint8=True,
+            )
+            return base, CupToContainerDataset(
+                base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
+            )
+
         live_rounds(
             Path(args.live_dir),
             args,
-            quota_old=base_indices + new,
-            parts=[demo_frames, corr_frames],
-            correction_set=correction_set,
+            # Continued: the demos and earlier corrections replayed. Fresh: the first episodes, which set the stats.
+            quota_old=base_indices + new if corrections is not None else list(sampler.indices),
+            parts=[demo_frames, corr_frames] if corrections is not None else [train_dataset],
+            correction_set=correction_set if corrections is not None else demo_set,
             policy_cfg=policy_cfg,
             camera_keys=train_dataset.meta.camera_keys,
             collate_fn=collate_fn,
@@ -1329,7 +1345,12 @@ def live_rounds(
             # An exported shard holds its one episode; done.json may name another dataset's (live_episode), to replay one.
             index = json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0)
             base, frames = correction_set([index], repo_id=f'live/{d.name}', root=d)
-            held = intervention_mask(base.hf_dataset.with_format('numpy')['intervention'])
+            columns = base.hf_dataset.with_format('numpy')
+            held = (
+                intervention_mask(columns['intervention'])
+                if 'intervention' in columns.column_names
+                else [True] * len(base)
+            )
             offset = sum(len(p) for p in parts)
             human = [offset + i for i in range(len(base) - drop) if held[i]]
             parts.append(frames)
@@ -1339,6 +1360,8 @@ def live_rounds(
             logger.info(f'live: {d.name}, {len(human)} human frames of {len(base)}, {quota.owed} draws owed')
         if fresh or dl is None:
             dl = loader()
+        if args.live_nonstop and not quota.owed and state['since'] < args.save_freq:
+            quota.revisit()  # a fresh model trains on, a pass over everything at a time, a model every --save_freq
         if not quota.owed and not state['since']:
             status('waiting')
             time.sleep(2)
@@ -1488,6 +1511,11 @@ def parse_args():
         choices=sorted(VISION_RECIPES),
         default=None,
         help="Multi-Task DiT vision recipe from vision_encoders.VISION_RECIPES (default: the config's, clip)",
+    )
+    p.add_argument(
+        '--live_nonstop',
+        action='store_true',
+        help='--live_dir: never wait; when caught up, another pass over every frame, a model every --save_freq steps',
     )
     p.add_argument(
         '--live_dir',

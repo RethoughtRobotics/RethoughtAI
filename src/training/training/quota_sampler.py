@@ -19,8 +19,6 @@ class QuotaSampler(torch.utils.data.Sampler[list[int]]):
     def __init__(self, old, replay, batch_size, generator=None):
         if not 0 <= replay < 1:
             raise ValueError(f'replay must be in [0, 1), got {replay}')
-        if replay > 0 and not len(old):
-            raise ValueError('replay > 0 needs old indices')
         if batch_size <= 0:
             raise ValueError('batch_size must be > 0')
         self.old = torch.as_tensor(list(old), dtype=torch.long)
@@ -46,6 +44,13 @@ class QuotaSampler(torch.utils.data.Sampler[list[int]]):
             self._owed.append(order[: max(1, round(share * len(frames)))])
         self.old = torch.cat([self.old, frames])
         self._recent = torch.cat([self._recent, frames])
+
+    def revisit(self):
+        """Owe one more shuffled pass over every frame trained so far, and count it as new for the next decay."""
+        if not len(self.old):
+            raise ValueError('nothing to revisit')
+        self._owed.append(self.old[torch.randperm(len(self.old), generator=self.generator)])
+        self._recent = self.old.clone()
 
     def decay(self, n):
         """Queue n decay batches: new draws from the frames added since the last decay, the rest replay."""
