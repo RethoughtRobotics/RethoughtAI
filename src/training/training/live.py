@@ -444,7 +444,10 @@ class App:
         tr.history.clear()
         tr.models, tr.status = [], None
         self.robot.engage(False)
-        self.selector, self.note = Selector(), ''
+        self.selector, self.note, self.mode = Selector(), '', 'hand'
+        self.robot.show_mode('hand')  # the head screen too: hand mode, no model
+        self.robot.show_model('No model yet')
+        self._screen = 'No model yet'
 
     def use_session(self):
         name = self.session.get().strip().replace(' ', '_')
