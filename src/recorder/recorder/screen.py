@@ -166,7 +166,16 @@ class SessionScreen(BaxterScreen):
                 t.topic_metadata.name
                 for t in rosbag2_py.Info().read_metadata(str(bag), 'mcap').topics_with_message_count
             }
-            cams = [c for c in CAMERAS if c in names]  # left wrist, overhead, right wrist: those recorded
+            # Left wrist, overhead, right wrist, those recorded: each camera's JPEG topic (the wrists' may be
+            # .../image/processed/compressed), never an inpainted copy.
+            cams = []
+            for cam in CAMERAS:
+                prefix = '/'.join(cam.split('/')[:3]) + '/'
+                found = sorted(
+                    n for n in names if n.startswith(prefix) and n.endswith('/compressed') and 'inpaint' not in n
+                )
+                if found:
+                    cams.append(cam if cam in found else found[0])
             height = self.STRIP[1] - self.STRIP[0]
             width = (self.SIZE[0] - 120 - 10 * (len(cams) - 1)) // max(len(cams), 1)
             for topic, msg, stamp in _read(bag, cams):
