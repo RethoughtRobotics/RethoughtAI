@@ -19,4 +19,21 @@ corrections_dir: /media/andnetdeboer/writable/sessions/datasets/MoveCrateCorrect
 
 # The live trainer (train.py --live_dir) on the GPU machine named in server.yaml's training block
 trainer_on: lab
-trainer_run: live_pepsi5
+trainer_gpu: 1
+trainer_run: live_pepsi5  # watched until the window's Start trainer starts another (session.json then names it)
+# Start trainer: training/run.py start RECIPE live_<session>_<time> --on trainer_on --gpu trainer_gpu --set KEY=VALUE ...
+trainer_recipe: training/fast.yaml
+trainer_set:
+  dataset: andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted  # its shapes only: train_episodes 1
+  revision: aa92905e1bd650d96ae8f48dd4951140e52eeddb
+  train.decay_at: '[]'
+  train.train_episodes: 1
+  train.passes: 10
+  train.replay: 0.0
+  train.warmup_steps: 500
+  train.save_freq: 500
+  train.live_nonstop: true
+  train.live_dir: $RUN_DIR/live
+  train.live_stats: $RUN_DIR/../../live_pepsi_stats.json  # the normalization the pepsi runs share
+  train.no_ckpt_push: true
+  train.wandb_project:

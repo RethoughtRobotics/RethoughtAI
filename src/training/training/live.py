@@ -233,40 +233,49 @@ class Robot:
 class Trainer:
     """The live trainer's status, models and GPU, read over ssh every few seconds in a thread."""
 
-    def __init__(self, cfg):
-        run = run_py()
-        srv = run.server(cfg['trainer_on'])
-        self.host, self.ssh, self.name = srv['host'], run.ssh, srv['host'].split('.')[0]
-        self.run_dir = f'{srv["root"]}/runs/{cfg["trainer_run"]}'
+    def __init__(self, cfg, run):
+        srv = run_py().server(cfg['trainer_on'])
+        self.host, self.ssh, self.name = srv['host'], run_py().ssh, srv['host'].split('.')[0]
+        self.root = srv['root']
+        self.use(run)
+        threading.Thread(target=self._poll, daemon=True).start()
+
+    def use(self, run):
+        """Watch trainer run RUN from now on."""
+        self.run = run
+        self.run_dir = f'{self.root}/runs/{run}'
         self.live = f'{self.run_dir}/live'
         self.starting = None  # the job log's last line until the trainer writes its status
         self.status, self.models, self.gpu, self.error = None, [], '', None
         self.history = []  # (time, step, loss, owed, lr, phase)
-        threading.Thread(target=self._poll, daemon=True).start()
 
     def _poll(self):
+        while True:
+            self._poll_once()
+            time.sleep(3)
+
+    def _poll_once(self):
         command = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
             'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total --format=csv,noheader; '
             f'echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
         )
-        while True:
-            try:
-                status, models, gpu, log = self.ssh(self.host, command).split('===')
-                self.starting = log.strip().split(' INFO ')[-1] or 'job not started'
-                if not status.strip():
-                    self.gpu, self.error = gpu.strip(), None
-                    time.sleep(3)
-                    continue
-                self.status = json.loads(status)
-                self.models = [json.loads(line) for line in models.replace('}{', '}\n{').splitlines() if line.strip()]
-                self.gpu, self.error = gpu.strip(), None
-                s = self.status
-                if not self.history or self.history[-1][0] != s['updated']:  # a decay moves no trunk step
-                    self.history.append((s['updated'], s['step'], s['loss'], s['owed'], s.get('lr'), s['phase']))
-            except Exception as e:  # a lost connection shows in the window; the next poll retries
-                self.error = str(e).splitlines()[-1] if str(e) else type(e).__name__
-            time.sleep(3)
+        try:
+            run, out = self.run, self.ssh(self.host, command)
+            if run != self.run:  # switched to another run while this one was read
+                return
+            status, models, gpu, log = out.split('===')
+            self.starting = log.strip().split(' INFO ')[-1] or 'job not started'
+            self.gpu, self.error = gpu.strip(), None
+            if not status.strip():
+                return
+            self.status = json.loads(status)
+            self.models = [json.loads(line) for line in models.replace('}{', '}\n{').splitlines() if line.strip()]
+            s = self.status
+            if not self.history or self.history[-1][0] != s['updated']:  # a decay moves no trunk step
+                self.history.append((s['updated'], s['step'], s['loss'], s['owed'], s.get('lr'), s['phase']))
+        except Exception as e:  # a lost connection shows in the window; the next poll retries
+            self.error = str(e).splitlines()[-1] if str(e) else type(e).__name__
 
 
 class Sender:
@@ -327,16 +336,24 @@ def saved_sessions():
     return [f.parent.name for f in files]
 
 
+def read_session(name):
+    """A session's session.json ({} if unsaved): its prompt, the trainer's model it trains, the trainer run."""
+    f = AI / 'recorder' / 'data' / name / SESSION
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
 def session_model(name):
     """The trainer's model a session trains: its session.json's, or one named after the session."""
-    f = AI / 'recorder' / 'data' / name / SESSION
-    return json.loads(f.read_text())['model'] if f.exists() else name
+    return read_session(name).get('model', name)
 
 
-def save_session(name, model):
+def save_session(name, model, trainer_run=None):
     folder = AI / 'recorder' / 'data' / name
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / SESSION).write_text(json.dumps({'prompt': name.replace('_', ' '), 'model': model}) + '\n')
+    record = {**read_session(name), 'prompt': name.replace('_', ' '), 'model': model}
+    if trainer_run:
+        record['trainer_run'] = trainer_run
+    (folder / SESSION).write_text(json.dumps(record) + '\n')
 
 
 def dot(parent, text):
@@ -358,7 +375,8 @@ class App:
         self.serving = cfg.get('deploy')  # none for a fresh model: nothing is served until it makes one
         self.bags = 0
         self.robot = Robot()
-        self.trainer = Trainer(cfg)
+        # The run the session last trained on (Start trainer records it), else the config's.
+        self.trainer = Trainer(cfg, read_session(cfg['session']).get('trainer_run', cfg['trainer_run']))
         self.sender = Sender(cfg, self.trainer)
         self.selector, self.loading, self.note = Selector(), None, ''
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
@@ -387,6 +405,7 @@ class App:
             ('■  Stop', self.stop, '#cf222e'),
             ('●  Start session', self.start, '#1a7f37'),
             ('Reset model', self.reset, '#57606a'),
+            ('Start trainer', self.start_trainer, '#0969da'),
         ):
             tk.Button(
                 top,
@@ -532,10 +551,52 @@ class App:
         name = self.sender.session if self.session.get() == '' else self.session.get().strip().replace(' ', '_')
         self.session.set(name)
         self.sender.use(name)
-        save_session(name, self.model_name)
+        save_session(name, self.model_name, self.trainer.run)
         self.picker.config(values=saved_sessions())
         self.title.config(text=name.replace('_', ' '))
         self.command_label.config(text=f'record with:  scripts/run_teleop.sh --session {name}')
+
+    def start_trainer(self):
+        """Start a fresh live trainer on the GPU machine (training/run.py, the config's recipe) and watch it."""
+        from tkinter import messagebox
+
+        if self.trainer.status and time.time() - self.trainer.status.get('updated', 0) < 60:
+            if not messagebox.askyesno(
+                'Start trainer',
+                f'{self.trainer.run} is training now. Start a new trainer (an untrained model) anyway? '
+                'The running one is not stopped: it shares the GPU until stopped.',
+            ):
+                return
+        run = f'live_{self.sender.session.lower()}_{datetime.now():%Y%m%d_%H%M}'
+        values = {k: v if isinstance(v, str) else json.dumps(v) for k, v in self.cfg['trainer_set'].items()}  # YAML
+        sets = [x for key, value in values.items() for x in ('--set', f'{key}={value}')]
+        command = [
+            sys.executable,
+            str(AI / 'training' / 'run.py'),
+            'start',
+            self.cfg['trainer_recipe'],
+            run,
+            '--on',
+            self.cfg['trainer_on'],
+            '--gpu',
+            str(self.cfg['trainer_gpu']),
+            *sets,
+        ]
+        log = self.run / 'logs' / f'{run}.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        self.note = f'starting trainer {run}'
+
+        def start():
+            with open(log, 'wb') as out:
+                done = subprocess.run(command, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+            if done.returncode:
+                self.note = f'trainer {run} failed to start (logs/{log.name})'
+                return
+            self.note = f'trainer {run} started'
+            self.trainer.use(run)
+            save_session(self.sender.session, self.model_name, run)
+
+        threading.Thread(target=start, daemon=True).start()
 
     def switch(self):
         """Keep this session and go to the picked one: a saved session comes back with its model; a new name starts
