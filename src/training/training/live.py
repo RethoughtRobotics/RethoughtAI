@@ -40,6 +40,7 @@ NAVIGATOR = '/robot/navigators/left_navigator/state'  # free: the right one's OK
 LIGHT = 'left_outer_light'  # the inner one is the recorder's recording light
 ENGAGED = '/policy/both/engaged'  # the runtime driving the arms: no model is swapped then
 PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
+RESET = 'live_reset'  # in the session's folder: the time of the window's last Reset model; older episodes are hidden
 MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws what the selector says
 MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
 RECORDING_LIGHT = 'left_inner_light'  # the recorder's: on exactly while it records (recorder.trigger)
@@ -437,6 +438,13 @@ class App:
         tr = self.trainer
         subprocess.Popen(['ssh', '-o', 'BatchMode=yes', tr.host, f'touch {tr.live}/reset'])
         self.sender.use(self.session.get())  # episodes already exported stay unsent
+        # The window starts over too: the episodes table from now (the session's bags stay on disk), no plots, no
+        # model picked or served.
+        (AI / 'recorder' / 'data' / self.sender.session / RESET).write_text(f'{time.time():.0f}\n')
+        tr.history.clear()
+        tr.models, tr.status = [], None
+        self.robot.engage(False)
+        self.selector, self.note = Selector(), ''
 
     def use_session(self):
         name = self.session.get().strip().replace(' ', '_')
@@ -608,7 +616,9 @@ class App:
         for line in log.read_text().splitlines() if log.exists() else []:
             t, name = line.split()
             rows.append((float(t), name.removeprefix('episode_'), 'discarded', '', ''))
-        rows.sort(reverse=True)
+        mark = session / RESET
+        since = float(mark.read_text()) if mark.exists() else 0.0
+        rows = sorted((r for r in rows if r[0] > since), reverse=True)
         return [(n, datetime.fromtimestamp(t).strftime('%H:%M:%S'), *rest) for t, n, *rest in rows]
 
     def refresh(self):
