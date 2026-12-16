@@ -165,25 +165,32 @@ class Sender:
     """
 
     def __init__(self, cfg, trainer):
-        session = cfg['session']
-        self.shards = AI / 'recorder' / 'data' / 'datasets' / f'{session}_measured_lead6_inpainted.shards'
         self.trainer = trainer
-        self.old = self._finished()
         self.sent, self.last, self.error = [], None, None
+        self.use(cfg['session'])
         threading.Thread(target=self._send, daemon=True).start()
+
+    def use(self, session):
+        """Watch SESSION's exports (run_teleop.sh --session SESSION) from now on; earlier ones are not sent."""
+        shards = AI / 'recorder' / 'data' / 'datasets' / f'{session}_measured_lead6_inpainted.shards'
+        self.old = {d.name for d in shards.glob('*/') if (d / 'done.json').exists()}
+        self.session, self.shards = session, shards
 
     def _finished(self):
         return {d.name for d in self.shards.glob('*/') if (d / 'done.json').exists()}
 
     def _send(self):
         while True:
-            for name in sorted(self._finished() - self.old - set(self.sent)):
-                src, dst = self.shards / name, f'{self.trainer.host}:{self.trainer.live}/episodes/{name}/'
+            shards, session = self.shards, self.session
+            done = {s.removeprefix(f'{session}_') for s in self.sent if s.startswith(f'{session}_')}
+            for name in sorted(self._finished() - self.old - done):
+                sent = f'{session}_{name}'  # unique on the trainer across sessions
+                src, dst = shards / name, f'{self.trainer.host}:{self.trainer.live}/episodes/{sent}/'
                 rsync = ['rsync', '-a', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
                 try:
                     subprocess.run([*rsync, '--exclude', 'done.json', f'{src}/', dst], check=True, capture_output=True)
                     subprocess.run([*rsync, str(src / 'done.json'), dst], check=True, capture_output=True)
-                    self.sent.append(name)
+                    self.sent.append(sent)
                     self.last, self.error = time.time(), None
                 except subprocess.CalledProcessError as e:  # shown in the window; the next pass retries
                     self.error = e.stderr.decode().strip().splitlines()[-1] if e.stderr else str(e)
@@ -238,8 +245,18 @@ class App:
                 pady=6,
                 command=command,
             ).pack(side='right', padx=4)
-        self.serving_label = tk.Label(top, font=BIG, bg='white')
-        self.serving_label.pack(side='right', padx=20)
+
+        bar = tk.Frame(root, bg='white')
+        bar.pack(fill='x', padx=12)
+        tk.Label(bar, text='Session', font=BIG, bg='white').pack(side='left')
+        self.session = tk.StringVar(value=cfg['session'])
+        entry = tk.Entry(bar, textvariable=self.session, font=FONT, width=40, relief='solid', bd=1)
+        entry.pack(side='left', padx=8)
+        entry.bind('<Return>', lambda _: self.use_session())
+        tk.Button(bar, text='Use', font=FONT, relief='solid', bd=1, command=self.use_session).pack(side='left')
+        self.command_label = tk.Label(bar, font=FONT, bg='white', fg='#57606a')
+        self.command_label.pack(side='left', padx=16)
+        self.use_session()
 
         pipeline = tk.LabelFrame(root, text='Pipeline', font=BIG, bg='white', bd=1, relief='solid')
         pipeline.pack(fill='x', padx=12, pady=6)
@@ -305,6 +322,14 @@ class App:
         if not self.policy.running and not self.others_serving():
             self.policy.start(f'exec scripts/run_inference --model {self.serving} --config {self.cfg["serve_config"]}')
 
+    def use_session(self):
+        name = self.session.get().strip().replace(' ', '_')
+        self.session.set(name)
+        self.sender.use(name)
+        self.command_label.config(
+            text=f'record demos with:  scripts/run_teleop.sh --session {name}    (prompt: "{name.replace("_", " ")}")'
+        )
+
     def stop(self):
         self.recorder.stop()
         self.policy.stop(30)
@@ -363,7 +388,6 @@ class App:
                     self.light('trainer', 'ok', 'ready: waiting for demo 1 (it sets the normalization)')
                 else:
                     self.light('trainer', state, f'{s["phase"]}, step {s["step"]}, {s["owed"]} draws owed')
-        self.serving_label.config(text=f'serving: {self.serving.split("/")[-1][-40:]}')
 
         rows = self.episode_rows()
         saved = sum(row[2] == 'saved' for row in rows)
