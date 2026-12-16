@@ -326,6 +326,8 @@ class App:
         self.sender = Sender(cfg, self.trainer)
         self.selector, self.loading, self.note = Selector(), None, ''
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
+        self.pending = False  # a rollout started while no model was served: engage once the load finishes
+        self.load_started, self.load_seconds = 0.0, 25.0  # the bar's estimate: the last load's duration
         self._light, self._screen = None, None
 
         root = self.root = tk.Tk()
@@ -518,18 +520,25 @@ class App:
                 r.show_mode(self.mode)
             elif event[0] == 'recording':  # the stick started or stopped an episode (the recorder's light)
                 if not event[1]:
+                    self.pending = False
                     r.engage(False)
                 elif self.mode == 'policy' and sel.serving and not self.loading:
                     r.engage(True)
-                elif self.mode == 'policy':
-                    self.note = 'no model served: press OK first'
+                elif self.mode == 'policy' and not n:
+                    self.note = 'no model yet: record a demo first'
+                elif self.mode == 'policy':  # nothing served: load the newest, then engage
+                    self.pending = True
+                    if not self.loading:
+                        sel.choice = None
+                        self.load(sel.ok(n))
             elif self.loading or r.engaged:
                 self.note = 'busy loading' if self.loading else 'the policy is driving: stop it first'
             else:
-                m = sel.ok(n) if event[0] == 'ok' else sel.back(n)
-                if m:
-                    self.note, self.loading = '', m
-                    threading.Thread(target=self.serve, args=(m,), daemon=True).start()
+                self.load(sel.ok(n) if event[0] == 'ok' else sel.back(n))
+        if self.pending and r.engaged:
+            self.pending = False
+        elif self.pending and not self.loading and sel.serving and r.recording and self.mode == 'policy':
+            r.engage(True)  # every refresh until the new runtime answers and engages
         blink = n > (sel.serving or 0) and not self.loading  # a model newer than the one served is ready
         on = blink and int(time.time() * 2) % 2 == 0
         if on != self._light:
@@ -539,7 +548,11 @@ class App:
         if not n:
             text = 'No model yet'
         else:
-            served = f'loading model {self.loading}...' if self.loading else f'serving {sel.serving or "none"}'
+            if self.loading:  # a bar from the last load's duration, so the wait is visible on the head screen
+                done = min((time.time() - self.load_started) / self.load_seconds, 0.95)
+                served = f'loading {self.loading} [{"#" * round(10 * done)}{"." * (10 - round(10 * done))}]'
+            else:
+                served = f'serving {sel.serving or "none"}'
             text = f'Model {picked} / {n}  {"latest" if picked == n else "older"}\n{self.note or served}'
         if text != self._screen:
             r.show_model(text)
@@ -553,6 +566,12 @@ class App:
         path = self.run / 'serve.yaml'
         path.write_text(yaml.safe_dump(cfg, sort_keys=False))
         return path
+
+    def load(self, m):
+        """Serve model M (nothing for None) in the background."""
+        if m:
+            self.note, self.loading, self.load_started = '', m, time.time()
+            threading.Thread(target=self.serve, args=(m,), daemon=True).start()
 
     def serve(self, m):
         """Serve live model M on the trainer's machine; this machine's runtime gets a copy of its config files."""
@@ -605,8 +624,10 @@ class App:
                 )
             if done.returncode:
                 raise RuntimeError(f'run_inference exited {done.returncode} (logs/serve.log)')
+            self.load_seconds = time.time() - self.load_started
         except Exception as e:  # shown on the head screen and in the window; the one served before stays
             self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
+            self.pending = False  # never the model served before in its place
             self.selector.serving, self.selector.previous = self.selector.previous, None
         finally:
             self.loading = None
