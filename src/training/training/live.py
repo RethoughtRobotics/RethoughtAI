@@ -45,6 +45,7 @@ MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws wha
 MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
 RECORDING_LIGHT = 'left_inner_light'  # the recorder's: on exactly while it records (recorder.trigger)
 ENGAGE = '/policy/both/engage'
+HOME = '/vive/right/b_button'  # B: the policy lets go of the robot until the next rollout starts (the model stays)
 THUMB = 300  # px wide
 FONT = ('DejaVu Sans', 11)
 BIG = ('DejaVu Sans', 13, 'bold')
@@ -158,6 +159,9 @@ class Robot:
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.model_pub = node.create_publisher(String, MODEL_TOPIC, latched)
         self.mode_pub = node.create_publisher(String, MODE_TOPIC, latched)
+        from std_msgs.msg import Empty
+
+        node.create_subscription(Empty, HOME, lambda _: self.events.append(('home',)), 10)
         node.create_subscription(DigitalOutputCommand, '/robot/digital_io/command', self._io, 10)
         from std_srvs.srv import SetBool
 
@@ -327,6 +331,7 @@ class App:
         self.selector, self.loading, self.note = Selector(), None, ''
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
         self._asked = 0.0  # when the window last asked the runtime to engage or release
+        self.held_off = False  # B was pressed: no engaging until the next rollout starts
         self._mode_shown = None
         self.load_started, self.load_seconds = 0.0, 25.0  # the bar's estimate: the last load's duration
         self._light, self._screen = None, None
@@ -519,7 +524,13 @@ class App:
                 self.mode = 'hand' if self.mode == 'policy' else 'policy'
                 if self.mode == 'hand' and r.engaged:
                     r.engage(False)
+            elif event[0] == 'home':
+                self.held_off = True
+                print(f'{time.strftime("%T")} B: policy released until the next rollout', flush=True)
+                r.engage(False)
             elif event[0] == 'recording':  # the stick started or stopped an episode (the recorder's light)
+                if event[1]:
+                    self.held_off = False
                 print(
                     f'{time.strftime("%T")} recording {event[1]} (mode {self.mode}, serving {sel.serving})', flush=True
                 )
@@ -534,7 +545,7 @@ class App:
                 self.load(sel.ok(n) if event[0] == 'ok' else sel.back(n))
         # The model drives exactly while a rollout records in policy mode with a model loaded. Asked again each
         # second while the runtime disagrees: a request can be lost (a runtime still starting) or overtaken.
-        want = self.mode == 'policy' and r.recording and bool(sel.serving) and not self.loading
+        want = self.mode == 'policy' and r.recording and bool(sel.serving) and not self.loading and not self.held_off
         if want != r.engaged and time.time() - self._asked > 1.0:
             print(f'{time.strftime("%T")} engage {want} (engaged {r.engaged})', flush=True)
             r.engage(want)
