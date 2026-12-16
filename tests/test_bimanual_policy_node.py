@@ -579,3 +579,15 @@ def test_camera_brightness_scales_the_policys_image_only_when_set(make):
     raw = np.array(range(18), dtype=np.uint8).reshape(2, 3, 3)
     assert np.array_equal(right, raw)  # unset: as it comes
     assert np.array_equal(left, np.clip(raw.astype(int) * 2, 0, 255).astype(np.uint8))
+
+
+def test_inpaint_continues_the_last_chunk_until_a_squeeze(make):
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    node.time += 0.04
+    refresh(node)
+    assert server._known(node.time) is not None
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
+    assert server._known(node.time) is None  # the hand moved the arm off the last chunk
