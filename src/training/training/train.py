@@ -550,8 +550,10 @@ def train(args):
     )
 
     # ── stats ─────────────────────────────────────────────────────────────────
-    if args.init_from and (args.vision_encoder or args.vision_model or args.image_size or args.n_obs_steps):
-        raise SystemExit("--init_from keeps the checkpoint's encoder, image size and observation steps")
+    if args.init_from and (
+        args.vision_encoder or args.vision_model or args.image_size or args.n_obs_steps or args.n_action_steps
+    ):
+        raise SystemExit("--init_from keeps the checkpoint's encoder, image size, observation and action steps")
     # An update from a training checkpoint (checkpoints/NNNNNN, with its optimizer) continues that run: its weights and
     # Adam state, no warmup by default, at --lr (a step up from the base's rate, say). A bare model folder or Hub model
     # has no optimizer state, so the update starts a fresh optimizer with a warmup instead.
@@ -597,6 +599,8 @@ def train(args):
             if args.policy_type != 'multi_task_dit':
                 raise SystemExit('--n_obs_steps: Multi-Task DiT only')
             policy_cfg.n_obs_steps = args.n_obs_steps
+        if args.n_action_steps:  # the steps of each plan the robot executes before the next (the config's default)
+            policy_cfg.n_action_steps = args.n_action_steps
         action_offsets = list(policy_cfg.action_delta_indices)
         # TCP-relative action stats depend on the horizon (later steps drift further from the
         # current pose) and on where the window starts, so the cache is keyed by both.
@@ -1349,6 +1353,7 @@ def parse_args():
     )
     p.add_argument('--image_size', type=int, default=None, help="Square side cameras are padded to (recipe's: 224)")
     p.add_argument('--n_obs_steps', type=int, default=None, help='Multi-Task DiT observation steps (default 2)')
+    p.add_argument('--n_action_steps', type=int, default=None, help='Steps of each plan executed (DiT default 24)')
     p.add_argument(
         '--vision_lr_multiplier',
         type=float,

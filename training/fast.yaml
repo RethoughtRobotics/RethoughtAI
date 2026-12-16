@@ -18,6 +18,7 @@ train:
   vision_model: facebook/dinov3-vits16plus-pretrain-lvd1689m  # ViT-S+/16: ViT-S's speed, a little more capacity
   image_size: 160  # cameras padded to 160 x 160
   n_obs_steps: 1  # the current frame only
+  n_action_steps: 20  # each plan runs 20 steps before the next: shorter strokes broke the sweep
   compile: true  # torch.compile
   augment: none  # none, or abc: ABC-DiT's colour jitter on every camera
   augment_geometric: []  # with abc: cameras also rotated and cropped, e.g. [observation.images.third_eye]
