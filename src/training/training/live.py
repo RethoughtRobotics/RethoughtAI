@@ -25,7 +25,7 @@ from tkinter import ttk
 import yaml
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 AI = Path(__file__).resolve().parents[3]  # the rethought_ai checkout
 SDK = AI.parent / 'baxter_sdk'
@@ -36,6 +36,10 @@ CAMERAS = {
     'right hand': '/cameras/right_hand_camera/image/processed/compressed',
 }
 RATES = {'joint states': '/robot/joint_states', **CAMERAS}
+NAVIGATOR = '/robot/navigators/left_navigator/state'  # free: the right one's OK homes the arms (run_teleop.sh)
+LIGHT = 'left_inner_light'
+ENGAGED = '/policy/both/engaged'  # the runtime driving the arms: no model is swapped then
+PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
 THUMB = 300  # px wide
 FONT = ('DejaVu Sans', 11)
 BIG = ('DejaVu Sans', 13, 'bold')
@@ -84,14 +88,56 @@ class Owned:
             self.proc.wait(5)
 
 
+class Selector:
+    """Which live model the left navigator picks and which one is served.
+
+    The wheel scrolls through models 1..N, following the newest until turned away from it; OK serves the one
+    picked, Back the one served before it. Each returns the model to serve, or None when there is nothing to do.
+    """
+
+    def __init__(self):
+        self.choice = None  # None: the newest
+        self.serving = self.previous = self.wheel = None
+
+    def picked(self, n):
+        return min(self.choice, n) if self.choice else n
+
+    def turn(self, wheel, n):
+        if self.wheel is not None and n:
+            step = (wheel - self.wheel + 128) % 256 - 128  # the wheel's count wraps at 256
+            new = min(max(1, self.picked(n) + step), n)
+            self.choice = None if new == n else new
+        self.wheel = wheel
+
+    def ok(self, n):
+        m = self.picked(n)
+        if not m or m == self.serving:
+            return None
+        self.previous, self.serving = self.serving, m
+        return m
+
+    def back(self, n):
+        if not self.previous:
+            return None
+        self.serving, self.previous = self.previous, self.serving
+        self.choice = None if self.serving == n else self.serving
+        return self.serving
+
+
 class Robot:
     """The robot's topics, from a ROS thread: the stick's labels, the latest camera frames and topic rates."""
 
     def __init__(self):
         import rclpy
+        from baxter_core_msgs.msg import DigitalOutputCommand, NavigatorState
         from sensor_msgs.msg import CompressedImage, JointState
-        from std_msgs.msg import String
+        from sensor_msgs.msg import Image as RosImage
+        from std_msgs.msg import Bool, String
 
+        self.Command, self.RosImage = DigitalOutputCommand, RosImage
+        self.events = []  # ('wheel', count) | ('ok',) | ('back',), taken by the window
+        self.engaged = False
+        self._pressed, self._last_press = [False, False, False], 0.0
         self.labels = []  # (wall time, label)
         self.frames = {}  # topic -> JPEG bytes
         self.stamps = {t: [] for t in RATES.values()}
@@ -101,7 +147,30 @@ class Robot:
         for topic in CAMERAS.values():
             node.create_subscription(CompressedImage, topic, lambda m, t=topic: self._frame(t, m), 1)
         node.create_subscription(JointState, RATES['joint states'], lambda m: self._tick(RATES['joint states']), 1)
+        node.create_subscription(NavigatorState, NAVIGATOR, self._navigator, 10)
+        node.create_subscription(Bool, ENGAGED, lambda m: setattr(self, 'engaged', m.data), 1)
+        self.display = node.create_publisher(RosImage, '/robot/xdisplay', 1)
+        self.io = node.create_publisher(DigitalOutputCommand, '/robot/digital_io/command', 10)
         threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+
+    def _navigator(self, msg):
+        if not self.events or self.events[-1] != ('wheel', msg.wheel):
+            self.events.append(('wheel', msg.wheel))
+        for i, name in ((0, 'ok'), (1, 'back')):
+            down = bool(msg.buttons[i])
+            if down and not self._pressed[i] and time.time() - self._last_press > PRESS_GAP:
+                self.events.append((name,))
+                self._last_press = time.time()
+            self._pressed[i] = down
+
+    def show(self, image):
+        """An RGB PIL image on Baxter's head screen (1024x600)."""
+        msg = self.RosImage(height=image.height, width=image.width, encoding='rgb8', step=image.width * 3)
+        msg.data = image.tobytes()
+        self.display.publish(msg)
+
+    def light(self, on):
+        self.io.publish(self.Command(name=LIGHT, value=bool(on)))
 
     def _tick(self, topic):
         now = time.time()
@@ -198,6 +267,26 @@ class Sender:
             time.sleep(2)
 
 
+def screen(picked, n, serving, loading, note):
+    """Baxter's head screen for the model selector: the model picked, the one served, and the controls."""
+    font = lambda size: ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', size)  # noqa: E731
+    image = Image.new('RGB', (1024, 600), 'black')
+    draw = ImageDraw.Draw(image)
+    if not n:
+        draw.text((60, 200), 'No model yet', font=font(110), fill='white')
+    else:
+        draw.text((60, 50), f'Model {picked} / {n}', font=font(130), fill='white')
+        draw.text(
+            (64, 220), 'latest' if picked == n else 'older', font=font(60), fill='#2da44e' if picked == n else '#d4a72c'
+        )
+    status = f'loading model {loading}...' if loading else f'serving: {serving or "none"}'
+    draw.text((64, 330), status, font=font(60), fill='#d4a72c' if loading else 'white')
+    if note:
+        draw.text((64, 420), note, font=font(36), fill='#ff6b6b')
+    draw.text((64, 520), 'wheel: choose    OK: load    Back: previous', font=font(34), fill='#8c959f')
+    return image
+
+
 def dot(parent, text):
     """A coloured status dot with its text."""
     frame = tk.Frame(parent, bg='white')
@@ -219,6 +308,8 @@ class App:
         self.robot = Robot()
         self.trainer = Trainer(cfg)
         self.sender = Sender(cfg, self.trainer)
+        self.selector, self.loading, self.note = Selector(), None, ''
+        self._light, self._screen = None, (None, 0.0)
 
         root = self.root = tk.Tk()
         root.title(f'Live training: {cfg["name"]}')
@@ -336,6 +427,86 @@ class App:
     def stop(self):
         self.recorder.stop()
         self.policy.stop(30)
+        if self.selector.serving:  # hold the arms, then stop the runtime and the server this window started
+            subprocess.run(
+                [
+                    'bash',
+                    '-c',
+                    'source launch/env.sh; scripts/stop; tmux kill-session -t rai_inference; scripts/server down',
+                ],
+                cwd=AI,
+                env={**os.environ, 'RAI_SERVER_SETTINGS': 'server.live.yaml'},
+                capture_output=True,
+                timeout=60,
+            )
+            self.selector.serving = None
+
+    def navigate(self):
+        """The left navigator's wheel and buttons pick and serve a live model; the head screen and light show it."""
+        r, sel = self.robot, self.selector
+        n = max((m['model'] for m in self.trainer.models), default=0)
+        while r.events:
+            event = r.events.pop(0)
+            if event[0] == 'wheel':
+                sel.turn(event[1], n)
+            elif self.loading or r.engaged:
+                self.note = 'busy loading' if self.loading else 'the policy is driving: stop it first'
+            else:
+                m = sel.ok(n) if event[0] == 'ok' else sel.back(n)
+                if m:
+                    self.note, self.loading = '', m
+                    threading.Thread(target=self.serve, args=(m,), daemon=True).start()
+        blink = n > (sel.serving or 0) and not self.loading  # a model newer than the one served is ready
+        on = blink and int(time.time() * 2) % 2 == 0
+        if on != self._light:
+            r.light(on)
+            self._light = on
+        state = (sel.picked(n), n, sel.serving, self.loading, self.note)
+        if state != self._screen[0] or time.time() - self._screen[1] > 5:  # redrawn now and then: others draw too
+            r.show(screen(*state))
+            self._screen = (state, time.time())
+
+    def serve(self, m):
+        """Serve live model M on the trainer's machine; this machine's runtime gets a copy of its config files."""
+        tr, log = self.trainer, self.run / 'logs' / 'serve.log'
+        local = self.run / 'models' / str(m)
+        local.mkdir(parents=True, exist_ok=True)
+        try:
+            remote = subprocess.run(
+                ['ssh', '-o', 'BatchMode=yes', tr.host, f'ls -d {tr.live}/models/{m}/checkpoints/*/pretrained_model'],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            ).stdout.split()[-1]
+            subprocess.run(
+                ['rsync', '-a', '--exclude', 'model.safetensors', f'{tr.host}:{remote}/', f'{local}/'],
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+            with open(log, 'ab') as out:
+                done = subprocess.run(
+                    [
+                        'bash',
+                        '-c',
+                        f'exec scripts/run_inference --server --model {local} --serve-model {remote} '
+                        f'--config {self.cfg["serve_config"]}',
+                    ],
+                    cwd=AI,
+                    env={**os.environ, 'RAI_SERVER_SETTINGS': 'server.live.yaml'},
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    timeout=300,
+                )
+            if done.returncode:
+                raise RuntimeError(f'run_inference exited {done.returncode} (logs/serve.log)')
+        except Exception as e:  # shown on the head screen and in the window; the one served before stays
+            self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
+            self.selector.serving, self.selector.previous = self.selector.previous, None
+        finally:
+            self.loading = None
 
     @staticmethod
     def others_serving() -> bool:
@@ -468,6 +639,7 @@ class App:
                 photo = ImageTk.PhotoImage(image)
                 label.config(image=photo, width=photo.width(), height=photo.height())
                 label.image = photo
+        self.navigate()
         self.root.after(200, self.refresh)
 
     def redraw(self):

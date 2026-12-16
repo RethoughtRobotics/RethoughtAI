@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The policy server on a GPU machine: this machine keeps the runtime and the arm, the server gets the
 # cameras as JPEG through an SSH tunnel to the local Zenoh router and publishes chunks back.
-# Settings: server.yaml (the machine, its paths and GPU; template server.example.yaml); edit it to switch servers.
+# Settings: server.yaml (the machine, its paths and GPU; template server.example.yaml), or the file RAI_SERVER_SETTINGS
+# names. MODEL is a local checkpoint (copied over) or a path already on the server or a Hub repo (served as named).
 # With `docker: true` the machine needs no ROS: it serves in the Dockerfile.serve image, built there from the synced
 # source (cached after the first build).
 # Usage: scripts/server up MODEL CONFIG [HOST] [--revision R]   sync, tunnel, cameras, serve
@@ -12,7 +13,7 @@
 
 set -eo pipefail
 cd "$(dirname "$0")/.."
-SETTINGS=server.yaml
+SETTINGS=${RAI_SERVER_SETTINGS:-server.yaml}  # another settings file serves on another machine (training/live.py)
 MARKER="${XDG_RUNTIME_DIR:-/tmp}/rai_server"
 COMPRESS="${BAXTER_WS:-$(realpath ../baxter_sdk)}/scripts/compress_images.py"
 SESSION=rai_serve
