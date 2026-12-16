@@ -275,14 +275,29 @@ def screen(picked, n, serving, loading, note):
     if not n:
         draw.text((60, 200), 'No model yet', font=font(110), fill='white')
     else:
-        draw.text((60, 50), f'Model {picked} / {n}', font=font(130), fill='white')
+        title, size = f'Model {picked} / {n}', 130
+        while draw.textlength(title, font=font(size)) > 900:  # two- and three-digit counts stay on the screen
+            size -= 6
+        draw.text((60, 50 + (130 - size) // 2), title, font=font(size), fill='white')
         draw.text(
             (64, 220), 'latest' if picked == n else 'older', font=font(60), fill='#2da44e' if picked == n else '#d4a72c'
         )
     status = f'loading model {loading}...' if loading else f'serving: {serving or "none"}'
     draw.text((64, 330), status, font=font(60), fill='#d4a72c' if loading else 'white')
-    if note:
-        draw.text((64, 420), note, font=font(36), fill='#ff6b6b')
+    if note:  # wrapped to the screen: a long error would run off its edge
+        size, lines = 36, [note]
+        while size > 18:
+            words, lines = note.split(), ['']
+            for word in words:
+                wider = f'{lines[-1]} {word}'.strip()
+                if draw.textlength(wider, font=font(size)) <= 900:
+                    lines[-1] = wider
+                else:
+                    lines.append(word)
+            if len(lines) * size * 1.2 <= 90:
+                break
+            size -= 4
+        draw.multiline_text((64, 415), '\n'.join(lines), font=font(size), fill='#ff6b6b', spacing=size // 5)
     draw.text((64, 520), 'wheel: choose    OK: load    Back: previous', font=font(34), fill='#8c959f')
     return image
 
@@ -471,6 +486,7 @@ class App:
         tr, log = self.trainer, self.run / 'logs' / 'serve.log'
         local = self.run / 'models' / str(m)
         local.mkdir(parents=True, exist_ok=True)
+        log.parent.mkdir(parents=True, exist_ok=True)
         try:
             remote = subprocess.run(
                 ['ssh', '-o', 'BatchMode=yes', tr.host, f'ls -d {tr.live}/models/{m}/checkpoints/*/pretrained_model'],
