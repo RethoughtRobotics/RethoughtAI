@@ -672,3 +672,15 @@ def test_a_reset_after_a_squeeze_continues_the_plan_without_moving_it_again(make
     refresh(node)
     server._step()
     assert server.last is None or server.last[0] > anchored[0]  # never continued from before home
+
+
+def test_a_missed_plan_continues_from_the_last_plans_end(make):
+    """The last plan has run out (one was missed): the runtime holds its end, so the next plan leaves from there,
+    not from the arm or the model's own start."""
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    t0, last = server.last
+    node.time += 2.0 * len(last) * server.dt
+    known, weights = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
+    assert np.allclose(known, last[-1]) and weights[0] == 1.0 and weights[-1] < 0.2

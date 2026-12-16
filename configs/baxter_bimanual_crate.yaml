@@ -71,11 +71,10 @@ inference:
       merge: {type: latest}
       overrides: {num_steps: 10}
     multi_task_dit_bimanual:
-      # Real-time chunking (Black et al. 2025): a plan every 8 of its 31 steps, each inpainted over the 23
-      # steps of the one playing (inference/inpaint.py, RTC's soft mask), so a new plan cannot turn away
-      # from the motion under way, and a missed plan still leaves 0.9 s to play. A _lead<N>ms dataset
-      # already leads its labels, so no run-time lead is added.
-      every: 8
+      # Each plan is played to near its end: the next one is planned after 26 of its 31 steps, leaving 5
+      # (0.2 s) for inference and the inpainted handover (inference/inpaint.py), so plans cannot take over
+      # one another mid-motion. A _lead<N>ms dataset already leads its labels, so no run-time lead is added.
+      every: 26
       merge: {type: latest}
       overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
       # inpaint: each chunk continues the one playing (inference/inpaint.py), for the teleop's plan input

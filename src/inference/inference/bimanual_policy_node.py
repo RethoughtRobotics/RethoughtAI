@@ -369,8 +369,8 @@ class BimanualPolicyNode:
         t0, last = self.last
         steps = (t - t0) / self.dt + np.arange(len(last))
         steps = steps[steps <= len(last) - 1]
-        if len(steps) == 0:
-            return None
+        if len(steps) == 0:  # a plan was missed: the runtime holds the last one's end, so the next leaves from there
+            return None if squeezed else (np.repeat(last[-1:], BLEND, axis=0), soft_mask(BLEND, 1, BLEND))
         known = np.stack([np.interp(steps, np.arange(len(last)), last[:, j]) for j in range(last.shape[1])], axis=1)
         if squeezed:  # each arm's action is [position 3, quaternion 4(, gripper)]: positions move, the rest stays
             per = known.shape[1] // len(ARMS)
