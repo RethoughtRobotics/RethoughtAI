@@ -36,7 +36,7 @@ def test_the_last_owed_draws_fill_their_batch_with_replay():
     s = QuotaSampler(old=range(50), replay=0.5, batch_size=10)
     s.add([100, 101, 102], passes=1)
     (batch,) = take(s, 1)
-    assert len(batch) == 10 and sorted(i for i in batch if i >= 100) == [100, 101, 102]
+    assert len(batch) == 10 and {i for i in batch if i >= 100} == {100, 101, 102}  # replay may redraw one
 
 
 def test_an_iteration_ends_when_nothing_is_owed_and_a_new_one_carries_on():
