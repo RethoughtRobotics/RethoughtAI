@@ -46,6 +46,7 @@ MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws wha
 MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
 RECORDING = '/recorder/recording'  # recorder.trigger.RECORDING_TOPIC: latched, True while an episode records
 ENGAGE = '/policy/both/engage'
+SERVER_LOAD = 180.0  # s, the most a served model may take to load before the window calls the load failed
 LIVE_CHUNK = '/live/chunk'  # the served model's plans (recorded with the rollouts: configs/baxter.yaml)
 HOME = '/vive/right/b_button'  # B: the policy lets go of the robot until the next rollout starts (the model stays)
 THUMB = 300  # px wide
@@ -160,6 +161,8 @@ class Robot:
         node.create_subscription(Bool, ENGAGED, lambda m: setattr(self, 'engaged', m.data), 1)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.model_pub = node.create_publisher(String, MODEL_TOPIC, latched)
+        self.models_announced = set()  # every server's latched /policy/model (another machine's may be there too)
+        node.create_subscription(String, '/policy/model', lambda m: self.models_announced.add(m.data), latched)
         self.mode_pub = node.create_publisher(String, MODE_TOPIC, latched)
         from std_msgs.msg import Empty
 
@@ -680,6 +683,14 @@ class App:
                 )
             if done.returncode:
                 raise RuntimeError(f'run_inference exited {done.returncode} (logs/serve.log)')
+            # run_inference returns once the server starts; it plans only when it has loaded the model, and then it
+            # announces the model (served_name: the last two folders) on /policy/model. Ready means that.
+            name = '/'.join(remote.rstrip('/').split('/')[-2:])
+            deadline = time.time() + SERVER_LOAD
+            while name not in self.robot.models_announced:
+                if time.time() > deadline:
+                    raise RuntimeError(f'the server did not announce {name} within {SERVER_LOAD:.0f} s')
+                time.sleep(0.5)
             self.load_seconds = time.time() - self.load_started
         except Exception as e:  # shown on the head screen and in the window; the one served before stays
             self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
