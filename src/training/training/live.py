@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -279,7 +280,9 @@ class App:
 
         tables = tk.Frame(root, bg='white')
         tables.pack(fill='both', expand=True, padx=12, pady=6)
-        self.episodes = self.table(tables, 'Episodes', ('#', 'time', 'result', 'length'), (40, 90, 100, 80))
+        self.episodes = self.table(
+            tables, 'Episodes', ('#', 'time', 'result', 'length', 'training'), (50, 80, 90, 60, 90)
+        )
         self.models = self.table(
             tables, 'Models', ('#', 'episodes', 'loss', 'trunk step', 'status'), (40, 90, 80, 90, 110)
         )
@@ -346,15 +349,33 @@ class App:
         label.config(text=f'{key}: {text}')
 
     def episode_rows(self):
-        rows, start = [], None
-        for t, label in self.robot.labels:
-            if label == 'start':
-                start = t
-            elif label in ('save', 'discard'):
-                length = f'{t - start:.0f} s' if start else ''
-                rows.append((len(rows) + 1, datetime.fromtimestamp(t).strftime('%H:%M:%S'), label + 'd', length))
-                start = None
-        return rows[::-1]
+        """The session's demos, newest first: saved ones with how far each got, and the discarded."""
+        session = AI / 'recorder' / 'data' / self.sender.session
+        trained = {e['name'] for e in (self.trainer.status or {}).get('episodes', [])}
+        rows = []
+        for d in session.glob('episode_*/'):
+            meta = d / 'metadata.yaml'
+            if not meta.exists():
+                continue  # still recording
+            sent = f'{self.sender.session}_{d.name}'
+            state = (
+                'trained'
+                if sent in trained
+                else 'sent'
+                if sent in self.sender.sent
+                else 'exported'
+                if (self.sender.shards / d.name / 'done.json').exists()
+                else 'exporting'
+            )
+            ns = re.search(r'duration:\s*nanoseconds:\s*(\d+)', meta.read_text())
+            length = f'{int(ns.group(1)) / 1e9:.0f} s' if ns else ''
+            rows.append((meta.stat().st_mtime, d.name.removeprefix('episode_'), 'saved', length, state))
+        log = session / 'discarded.log'
+        for line in log.read_text().splitlines() if log.exists() else []:
+            t, name = line.split()
+            rows.append((float(t), name.removeprefix('episode_'), 'discarded', '', ''))
+        rows.sort(reverse=True)
+        return [(n, datetime.fromtimestamp(t).strftime('%H:%M:%S'), *rest) for t, n, *rest in rows]
 
     def refresh(self):
         r, tr = self.robot, self.trainer

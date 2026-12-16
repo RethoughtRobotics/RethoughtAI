@@ -100,6 +100,8 @@ class EpisodeBag:
         self._provenance.join(timeout=40)  # not while it still writes into the folder
         if self._dir.exists():
             shutil.rmtree(self._dir)
+        with open(self._dir.parent / 'discarded.log', 'a') as log:  # the session's count of discards
+            log.write(f'{time.time():.0f} {self._dir.name}\n')
 
     def frames(self, image_topic: str | None) -> int | None:
         """Messages recorded on image_topic, from the stopped bag's metadata; None if unknown."""

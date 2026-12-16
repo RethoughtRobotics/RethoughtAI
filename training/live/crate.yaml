@@ -3,7 +3,7 @@
 # a round of training/round.yaml on the lab machine, continued from the last round's stable model.
 name: MoveCrate_live  # names the run's datasets, models and folder
 task: Move The Pepsi Box  # the prompt the model was trained on
-session: Move_The_Pepsi_Box  # run_teleop.sh --session NAME: each demo it exports is sent to the trainer
+session: Move_The_Pepsi_Box_Live  # run_teleop.sh --session NAME: each demo it exports is sent to the trainer
 root: /media/andnetdeboer/writable/sessions/live  # bags and datasets go to ROOT/NAME_<date>/
 serve_config: configs/baxter_bimanual_crate.yaml
 hub_owner: andnetdeboer
