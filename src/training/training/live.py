@@ -45,6 +45,7 @@ MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws wha
 MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
 RECORDING_LIGHT = 'left_inner_light'  # the recorder's: on exactly while it records (recorder.trigger)
 ENGAGE = '/policy/both/engage'
+LIVE_CHUNK = '/live/chunk'  # the served model's plans (recorded with the rollouts: configs/baxter.yaml)
 HOME = '/vive/right/b_button'  # B: the policy lets go of the robot until the next rollout starts (the model stays)
 THUMB = 300  # px wide
 FONT = ('DejaVu Sans', 11)
@@ -582,6 +583,7 @@ class App:
         and the window engages the policy when one starts in policy mode."""
         cfg = yaml.safe_load((AI / self.cfg['serve_config']).read_text())
         cfg['inference'].pop('episodes', None)
+        cfg['inference']['chunk'] = LIVE_CHUNK  # its own plan topic: another session's server never reaches it
         path = self.run / 'serve.yaml'
         path.write_text(yaml.safe_dump(cfg, sort_keys=False))
         return path

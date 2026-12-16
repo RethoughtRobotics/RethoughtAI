@@ -186,6 +186,9 @@ class BimanualRuntime:
         if deadman.get('alive'):
             node.create_subscription(PoseStamped, deadman['alive'], lambda msg: setattr(self, 'alive', self._now()), 10)
         node.create_subscription(RobotTrajectory, cfg['chunk'], self._on_chunk, 10)
+        # One server drives the robot: a chunk carries no sender, so two servers on the topic would interleave their
+        # plans. The runtime counts the topic's publishers (once a second) and never drives while there are more.
+        self.chunk_topic, self.servers, self._servers_at = cfg['chunk'], 1, -np.inf
         node.create_service(SetBool, cfg['engage'], self._on_engage)
         node.create_timer(1.0 / float(cfg['publish_rate']), self._tick)
         self._announce()
@@ -414,12 +417,25 @@ class BimanualRuntime:
         finally:
             self._clock_sample = None
 
+    def _count_servers(self, now):
+        count = getattr(self.node, 'count_publishers', None)
+        if count is None or now - self._servers_at < 1.0:
+            return
+        self._servers_at = now
+        servers = count(self.chunk_topic)
+        if servers > 1 and servers != self.servers:
+            self.node.get_logger().error(
+                f'{servers} servers publish on {self.chunk_topic}: not driving until one is left (ros2 topic info -v)'
+            )
+        self.servers = servers
+
     def _tick_at(self, now):
         fresh = self._tcp_fresh(now)
         if fresh and not self.fresh:
             self.settled = max(self.settled, now)
         self.fresh = fresh
-        if not fresh or not self._wanted(now) or any(self.cuffs.values()):
+        self._count_servers(now)
+        if not fresh or not self._wanted(now) or any(self.cuffs.values()) or self.servers > 1:
             self._release(now)
             return
         if not self.engaged:

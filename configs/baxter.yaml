@@ -73,6 +73,10 @@ topics:
     - /cameras/third_eye/color/image_raw_inpainted_lamb/compressed
     - /cameras/third_eye/color/image_raw_inpainted_lamb_mask/compressed
     # Policy corrections: the chunks the policy planned and when it drove the arm.
+    - /policy/both/chunk
+    - /policy/both/engaged
+    - /policy/model
+    - /live/chunk  # the live window's served model (training/live.py)
     - /policy/left/chunk
     - /policy/left/engaged
     - /policy/left/attention/left
