@@ -272,6 +272,8 @@ def start(args) -> None:
     recipe = yaml.safe_load(recipe_path.read_text())
     for assignment in args.set:
         apply_set(recipe, assignment)
+    if not recipe.get('dataset') or not recipe.get('revision'):
+        sys.exit(f'{args.recipe} names no dataset: --set dataset=OWNER/NAME --set revision=COMMIT')
     run = f'smoke_{args.run}' if args.smoke else args.run
     if not re.fullmatch(r'[A-Za-z0-9_-]+', run):
         sys.exit(f'unsafe run name {run!r}')
