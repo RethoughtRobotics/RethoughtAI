@@ -445,7 +445,9 @@ class Runtime:
             self.frozen, self.settled = (self.tcp[0], self.tcp[1]), self._now()
         if self.frozen is not None:
             self._publish(*self.frozen, self.trigger)
-            if self.path_pub is not None and self.tcp is not None:
+            # Only at a fresh TCP: while B's home move runs the teleop reports none, and a hold at the last one
+            # would drive the arm back there from home.
+            if self.path_pub is not None and self.tcp is not None and tcp_fresh:
                 self._publish_hold(self.tcp[0], self.tcp[1])
 
     def _policy_step(self, now):
