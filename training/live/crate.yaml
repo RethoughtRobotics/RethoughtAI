@@ -11,7 +11,6 @@ hub_owner: andnetdeboer
 # Where the first round starts: the crate's round-4 stable model and the data it was trained on.
 init_from: andnetdeboer/multitaskdit_MoveCrate_rule_r4corr9_replay90_p10_s0
 init_revision: 07d7a254fac308e46f0b147048f64aac29fa5dad
-deploy: andnetdeboer/multitaskdit_MoveCrate_rule_r4corr9_replay90_p10_s0_d1990  # served until a round lands
 dataset: andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted  # the demos, replayed
 revision: aa92905e1bd650d96ae8f48dd4951140e52eeddb
 corrections: andnetdeboer/MoveCrateCorrections_r1r2r3r4_measured_lead6_inpainted  # earlier rounds, replayed

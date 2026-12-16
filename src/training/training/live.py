@@ -214,7 +214,7 @@ class App:
         self.run = Path(cfg['root']) / f'{cfg["name"]}_{datetime.now():%Y%m%d_%H%M}'
         self.recorder = Owned(self.run / 'logs' / 'recorder.log')
         self.policy = Owned(self.run / 'logs' / 'policy.log')
-        self.serving = cfg['deploy']
+        self.serving = cfg.get('deploy')  # none for a fresh model: nothing is served until it makes one
         self.bags = 0
         self.robot = Robot()
         self.trainer = Trainer(cfg)
@@ -322,7 +322,7 @@ class App:
             self.bags += 1
             bag = self.run / 'bags' / f'{self.bags:03d}'
             self.recorder.start(f'exec {SDK}/scripts/record_teleop.sh', env={'BAG_PATH': str(bag)})
-        if not self.policy.running and not self.others_serving():
+        if self.serving and not self.policy.running and not self.others_serving():
             self.policy.start(f'exec scripts/run_inference --model {self.serving} --config {self.cfg["serve_config"]}')
 
     def use_session(self):
@@ -505,7 +505,10 @@ class App:
 
 def main() -> None:
     cfg = yaml.safe_load(Path(sys.argv[1]).read_text())
-    App(cfg).root.mainloop()
+    app = App(cfg)
+    for sig in (signal.SIGINT, signal.SIGTERM):  # stopped from a shell, it still stops what it started
+        signal.signal(sig, lambda *_: app.root.after(0, app.close))
+    app.root.mainloop()
 
 
 if __name__ == '__main__':
