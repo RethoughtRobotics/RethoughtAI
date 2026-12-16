@@ -104,6 +104,8 @@ class BimanualPolicyNode:
         self.node, self.policy = node, policy
         self.inpaint = bool(inpaint)
         self.last = None  # (observation time, actions) of the last chunk published, for inpaint
+        self.skipped = None  # why the last step made no plan (logged, at most once a second)
+        self._planned_at = self._skip_logged_at = -np.inf
         # Kept through the server's resets (a squeeze, its release, re-engaging): the next plan continues it, moved
         # once to the arm after a squeeze (_known), so the torque executor's fade-in eases toward a plan that stays
         # put. A plan older than its own length is never continued (_known), and B (home) drops it.
@@ -261,6 +263,16 @@ class BimanualPolicyNode:
         self._store('joints', joints)
 
     def _ready_locked(self, now):
+        return self._unready_locked(now) is None
+
+    def _unready_locked(self, now):
+        """Why no plan can be made now (a short reason, for the log), or None when one can."""
+        if not (self.engaged or self.plan_released):
+            return 'not engaged'
+        if self._stop.is_set():
+            return 'stopping'
+        if not self.plan_released and any(self.cuffs.values()):
+            return 'cuff held'
         names = [
             *self.cameras,
             'left_tcp',
@@ -268,13 +280,20 @@ class BimanualPolicyNode:
             'joints',
             *(('left_gripper', 'right_gripper') if self.grippers else ()),
         ]
-        return (
-            (self.engaged or self.plan_released)
-            and not self._stop.is_set()
-            and (self.plan_released or not any(self.cuffs.values()))
-            and all(name in self.latest and 0 <= now - self.latest[name][1] <= STALE for name in names)
-            and abs(self.latest['left_tcp'][1] - self.latest['right_tcp'][1]) <= self.max_tcp_skew
-        )
+        missing = [name for name in names if name not in self.latest]
+        if missing:
+            return 'no ' + ', '.join(missing)
+        stale = [
+            f'{name} {now - self.latest[name][1]:.2f} s old'
+            for name in names
+            if not 0 <= now - self.latest[name][1] <= STALE
+        ]
+        if stale:
+            return 'stale: ' + ', '.join(stale)
+        skew = abs(self.latest['left_tcp'][1] - self.latest['right_tcp'][1])
+        if skew > self.max_tcp_skew:
+            return f'TCPs {skew:.2f} s apart'
+        return None
 
     def _observation(self):
         """Return (observation time, observation, generation), or None.
@@ -284,7 +303,8 @@ class BimanualPolicyNode:
         """
         with self.lock:
             t = self._now()
-            if not self._ready_locked(t):
+            self.skipped = self._unready_locked(t)
+            if self.skipped is not None:
                 return None
             generation = self.generation
             tcp_p = {arm: self.latest[f'{arm}_tcp'][0][0].copy() for arm in ARMS}
@@ -390,8 +410,10 @@ class BimanualPolicyNode:
             if self._stop.is_set():
                 return
             started = time.monotonic()
+            published = False
             try:
-                self._step()
+                self.skipped = None
+                published = self._step()
             except Exception as exc:
                 if device_lost(exc):
                     # The CUDA context is gone (e.g. "unspecified launch failure", NVIDIA Xid 45): every
@@ -401,8 +423,16 @@ class BimanualPolicyNode:
                     os._exit(75)
                 # A failed model must not kill the worker or preserve its history.
                 self._reset_generation = -1
-                self.node.get_logger().warning(f'bimanual inference rejected: {exc}')
-            next_start = started + self.every * self.dt
+                self.skipped = f'inference failed: {exc}'
+            if published:
+                self._planned_at = started
+                next_start = started + self.every * self.dt
+                continue
+            # A missed plan leaves the arm on the end of the last one: try again next step, not a period later.
+            next_start = started + self.dt
+            if self.skipped not in (None, 'not engaged') and started - self._skip_logged_at >= 1.0:
+                self._skip_logged_at = started
+                self.node.get_logger().warning(f'no plan for {started - self._planned_at:.2f} s: {self.skipped}')
 
     def close(self):
         """Request worker exit without joining/blocking a ROS callback."""
@@ -467,12 +497,13 @@ class BimanualPolicyNode:
         # that has returned can never be followed by this generation's output.
         with self.lock:
             now = self._now()
-            if (
-                generation != self.generation
-                or not self._ready_locked(now)
-                or not 0 <= now - t <= STALE
-                or self._stop.is_set()
-            ):
+            self.skipped = (
+                'reset during inference'
+                if generation != self.generation
+                else self._unready_locked(now)
+                or (f'inference took {now - t:.2f} s' if not 0 <= now - t <= STALE else None)
+            )
+            if self.skipped is not None:
                 return False
             self.chunk_pub.publish(msg)
         return True

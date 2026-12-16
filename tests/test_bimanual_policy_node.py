@@ -703,3 +703,13 @@ def test_after_a_squeeze_the_plan_keeps_the_gripper_as_the_hand_left_it(make):
     known, _ = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
     assert np.allclose(known[:, 7], 1.0)  # left: closed throughout
     assert np.allclose(known[:, 15], 0.0)  # right: open, as observed
+
+
+def test_a_skipped_plan_says_why(make):
+    """No plan from a stale input names the input and its age, for the log."""
+    server, node, policy = make()
+    node.time += 0.6  # every input is now older than STALE
+    assert not server._step()
+    assert server.skipped.startswith('stale: ') and 'left_tcp 0.60 s old' in server.skipped
+    refresh(node)
+    assert server._step() and server.skipped is None
