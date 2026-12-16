@@ -116,6 +116,7 @@ class BimanualPolicyNode:
         self._squeezed = {arm: False for arm in ARMS}
         self.squeezed_at = -np.inf  # receive time of the last squeezed cuff state, for inpaint
         self._observed_tcp = None  # each arm's TCP position at the last observation, for inpaint after a squeeze
+        self._observed_pose = None  # both arms' poses at the last observation, as one action row
         self._steering = {arm: False for arm in ARMS}
         # A checkpoint with grippers (policies.bimanual_grippers) sees each gripper's measured opening and plans it;
         # its plans carry them as joint_trajectory left_gripper/right_gripper, 0 open .. 1 closed.
@@ -286,6 +287,10 @@ class BimanualPolicyNode:
             gripper = {arm: self.latest[f'{arm}_gripper'][0] for arm in ARMS} if self.grippers else None
             obs = {key: self.latest[key][0].copy() for key in self.cameras}
             self._observed_tcp = tcp_p
+            # Each arm's pose as an action ([p3, q4(, gripper)], the labels' TCP hemisphere), for a fresh plan's start.
+            self._observed_pose = np.concatenate([
+                np.r_[tcp_p[arm], tcp_q[arm], [gripper[arm]] if self.grippers else []] for arm in ARMS
+            ])
         state = np.asarray(self.policy.state(tcp_p, tcp_q, gripper, joints), dtype=np.float32)
         if state.shape != ((30,) if self.grippers else (28,)) or not np.isfinite(state).all():
             return None
@@ -315,6 +320,10 @@ class BimanualPolicyNode:
             ):
                 return False
         known = self._known(t, self._observed_tcp) if self.inpaint else None
+        if self.inpaint and known is None and self._observed_pose is not None:
+            # No plan to continue (the first, or one dropped by a squeeze or its release): start from where the arms
+            # are, not wherever the model's first step lands; the arm would lunge there.
+            known = self._observed_pose[None, :].copy(), soft_mask(1, 1, 1)
         history = self._history(t) if self.n_obs_steps > 1 else ()
         actions = self.policy(obs, prev=known, history=history)  # RAW absolute [left p3,q4, right p3,q4]
         published = self._publish(t, actions, generation)

@@ -59,7 +59,7 @@ class FakePolicy:
     features = {'observation.state': {}, **{c['key']: {} for c in IMAGES}}
 
     def __init__(self):
-        self.calls, self.resets = [], 0
+        self.calls, self.resets, self.prevs = [], 0, []
         self.hook = None
 
     def state(self, tcp_p, tcp_q, gripper, joints):
@@ -72,6 +72,7 @@ class FakePolicy:
 
     def __call__(self, obs, prev=None, history=()):
         self.calls.append(deepcopy(obs))
+        self.prevs.append(prev)
         if self.hook:
             self.hook()
         return actions()
@@ -627,3 +628,15 @@ def test_only_the_newest_server_publishes_chunks(make):
     node.send(CLAIM_TOPIC, String(data=newer))
     server.chunk_pub.publish(msg)
     assert len(node.publishers[CFG['chunk']]) == 2
+
+
+def test_a_fresh_plan_starts_where_the_arms_are(make):
+    """No plan to continue (the first, or after a squeeze's release reset): the model gets the arms' poses as its
+    first step, so the plan cannot start away from the arm and lunge."""
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    known, weights = policy.prevs[0]
+    assert known.shape == (1, 14) and list(weights) == [1.0]
+    tcp = server._observed_tcp
+    assert np.allclose(known[0, :3], tcp['left']) and np.allclose(known[0, 7:10], tcp['right'])
