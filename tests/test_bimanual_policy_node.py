@@ -684,3 +684,22 @@ def test_a_missed_plan_continues_from_the_last_plans_end(make):
     node.time += 2.0 * len(last) * server.dt
     known, weights = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
     assert np.allclose(known, last[-1]) and weights[0] == 1.0 and weights[-1] < 0.2
+
+
+def test_after_a_squeeze_the_plan_keeps_the_gripper_as_the_hand_left_it(make):
+    """Closed by a cuff button during a correction: the next plan starts closed, not with the old plan's opening."""
+    server, node, policy = make(policy=GripperPolicy(), ready=False)
+    refresh(node)
+    node.send(CFG['engaged'], Bool(data=True))
+    for arm in ARMS:
+        node.send(CFG['arms'][arm]['gripper'], gripper_state(100.0))  # open
+    server.inpaint = server.plan_released = True  # as served live: planning on through corrections
+    assert server._step()
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.send(CFG['arms']['left']['gripper'], gripper_state(0.0))  # the cuff button closed it
+    node.time += 0.04
+    refresh(node)
+    server._observation()
+    known, _ = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
+    assert np.allclose(known[:, 7], 1.0)  # left: closed throughout
+    assert np.allclose(known[:, 15], 0.0)  # right: open, as observed

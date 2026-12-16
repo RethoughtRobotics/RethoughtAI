@@ -376,6 +376,9 @@ class BimanualPolicyNode:
             per = known.shape[1] // len(ARMS)
             for i, arm in enumerate(ARMS):
                 known[:, i * per : i * per + 3] += np.asarray(tcp[arm], dtype=float) - known[0, i * per : i * per + 3]
+                if self.grippers and self._observed_pose is not None:
+                    # The gripper as the hand left it: a cuff button's close is the correction, not the plan's open.
+                    known[:, i * per + 7] = self._observed_pose[i * per + 7]
         frozen = int(np.ceil(self.latency / self.dt)) + 1
         return known, soft_mask(len(known), frozen, len(known))
 
