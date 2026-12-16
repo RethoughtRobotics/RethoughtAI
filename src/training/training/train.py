@@ -1428,6 +1428,20 @@ def live_rounds(
         restat(None, None, live / 'stats.json')
         normalized = True
         logger.info(f'live: normalization from {args.live_stats}')
+
+    def take(d):
+        """Add episode folder D to the training set: (its frames, the indices of its human frames in the set)."""
+        # An exported shard holds its one episode; done.json may name another dataset's (live_episode), to replay one.
+        index = json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0)
+        base, frames = correction_set([index], repo_id=f'live/{d.name}', root=d)
+        columns = base.hf_dataset.with_format('numpy')
+        held = (
+            intervention_mask(columns['intervention']) if 'intervention' in columns.column_names else [True] * len(base)
+        )
+        offset = sum(len(p) for p in parts)
+        parts.append(frames)
+        return len(base), [offset + i for i in range(len(base) - drop) if held[i]]
+
     # A reset (LIVE/reset, the window's Reset) starts over in this process, compiled: the untrained weights, a fresh
     # optimizer and schedule, no episodes; the normalization stays.
     untrained = {k: v.detach().clone() for k, v in policy.state_dict().items()}
@@ -1452,29 +1466,73 @@ def live_rounds(
             dl = None
             (live / 'reset').unlink()
             logger.info(f'live: reset; earlier episodes and models kept as *_before_{stamp}')
+        if template is not None and (live / 'switch').exists():
+            # The window's session switch: {"save": A, "load": B}. This model (weights, optimizer, schedule, sampler,
+            # its episodes and models) is kept as LIVE/saved/A; B's comes back, or with no B an untrained one starts.
+            request = json.loads((live / 'switch').read_text())
+            keep = live / 'saved' / request['save']
+            if keep.exists():
+                keep.rename(keep.with_name(f'{keep.name}_before_{time.strftime("%Y%m%d_%H%M%S")}'))
+            keep.mkdir(parents=True)
+            status('saving')
+            torch.save(
+                dict(
+                    policy=policy.state_dict(),
+                    optimizer=optimizer.state_dict(),
+                    scheduler=scheduler.state_dict(),
+                    quota=quota.state_dict(),
+                    state=dict(state),
+                    episodes=episodes,
+                    losses=losses,
+                ),
+                keep / 'trainer.pt',
+            )
+            for name in ('episodes', 'models'):
+                (live / name).rename(keep / name)
+            parts.clear()
+            quota = QuotaSampler([], args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
+            back = live / 'saved' / request['load'] if request.get('load') else None
+            if back is not None and (back / 'trainer.pt').exists():
+                status('loading')
+                saved = torch.load(back / 'trainer.pt', weights_only=False)
+                for name in ('episodes', 'models'):
+                    (back / name).rename(live / name)
+                policy.load_state_dict(saved['policy'])
+                optimizer.load_state_dict(saved['optimizer'])
+                scheduler.load_state_dict(saved['scheduler'])
+                episodes[:], losses[:] = saved['episodes'], saved['losses']
+                for e in episodes:  # the same order, so the sampler's frame indices mean the same frames
+                    take(live / 'episodes' / e['name'])
+                quota.load_state_dict(saved['quota'])
+                state.update(saved['state'])
+                (back / 'trainer.pt').unlink()
+                back.rmdir()
+            else:
+                for name in ('episodes', 'models'):
+                    (live / name).mkdir()
+                policy.load_state_dict(untrained)
+                optimizer.state.clear()
+                for group, lr in zip(optimizer.param_groups, lrs0, strict=True):
+                    group['lr'] = lr
+                scheduler.load_state_dict(schedule0)
+                episodes.clear()
+                losses.clear()
+                state.update(step=0, since=0, models=0)
+            dl = None
+            (live / 'switch').unlink()
+            logger.info(f'live: kept this model as saved/{request["save"]}, now {request.get("load") or "a new one"}')
         fresh = arrived()
         for d in fresh:
-            # An exported shard holds its one episode; done.json may name another dataset's (live_episode), to replay one.
-            index = json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0)
             if restat is not None and not normalized:
                 normalized = True
                 status('normalizing')
-                restat(d, index, live / 'stats.json')
+                restat(d, json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0), live / 'stats.json')
                 logger.info(f'live: normalization from {d.name}')
-            base, frames = correction_set([index], repo_id=f'live/{d.name}', root=d)
-            columns = base.hf_dataset.with_format('numpy')
-            held = (
-                intervention_mask(columns['intervention'])
-                if 'intervention' in columns.column_names
-                else [True] * len(base)
-            )
-            offset = sum(len(p) for p in parts)
-            human = [offset + i for i in range(len(base) - drop) if held[i]]
-            parts.append(frames)
+            frames, human = take(d)
             if human:
                 quota.add(human, args.passes)
-            episodes.append(dict(name=d.name, frames=len(base), human=len(human), at_step=state['step']))
-            logger.info(f'live: {d.name}, {len(human)} human frames of {len(base)}, {quota.owed} draws owed')
+            episodes.append(dict(name=d.name, frames=frames, human=len(human), at_step=state['step']))
+            logger.info(f'live: {d.name}, {len(human)} human frames of {frames}, {quota.owed} draws owed')
         if parts and (fresh or dl is None):
             dl = loader()
         if args.live_nonstop and parts and not quota.owed and state['since'] < args.save_freq:

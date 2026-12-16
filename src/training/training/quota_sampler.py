@@ -58,6 +58,17 @@ class QuotaSampler(torch.utils.data.Sampler[list[int]]):
             raise ValueError('nothing added since the last decay')
         self._decay = n
 
+    def state_dict(self):
+        """Everything owed and replayed, and the generator's state, to carry the sampler across a restart."""
+        state = dict(old=self.old, owed=list(self._owed), recent=self._recent, decay=self._decay)
+        return {**state, 'generator': self.generator.get_state() if self.generator is not None else None}
+
+    def load_state_dict(self, state):
+        self.old, self._owed = state['old'], collections.deque(state['owed'])
+        self._recent, self._decay = state['recent'], state['decay']
+        if self.generator is not None and state['generator'] is not None:
+            self.generator.set_state(state['generator'])
+
     def _take(self, n):
         taken = []
         while n and self._owed:

@@ -44,7 +44,8 @@ PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
 # The policy server's inputs (about 9 MB/s of camera frames and states) share the link to the trainer's machine;
 # an episode sent at full rate stalled them all for up to 2 s, longer than a plan.
 UPLOAD_KBPS = 1500
-RESET = 'live_reset'  # in the session's folder: the time of the window's last Reset model; older episodes are hidden
+RESET = 'live_reset'
+SESSION = 'session.json'  # in the session's folder: its prompt and the trainer's model it trains  # in the session's folder: the time of the window's last Reset model; older episodes are hidden
 MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws what the selector says
 MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
 RECORDING = '/recorder/recording'  # recorder.trigger.RECORDING_TOPIC: latched, True while an episode records
@@ -320,6 +321,24 @@ class Sender:
             time.sleep(2)
 
 
+def saved_sessions():
+    """The sessions saved so far (recorder/data/NAME/session.json), newest first."""
+    files = sorted((AI / 'recorder' / 'data').glob(f'*/{SESSION}'), key=lambda f: -f.stat().st_mtime)
+    return [f.parent.name for f in files]
+
+
+def session_model(name):
+    """The trainer's model a session trains: its session.json's, or one named after the session."""
+    f = AI / 'recorder' / 'data' / name / SESSION
+    return json.loads(f.read_text())['model'] if f.exists() else name
+
+
+def save_session(name, model):
+    folder = AI / 'recorder' / 'data' / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / SESSION).write_text(json.dumps({'prompt': name.replace('_', ' '), 'model': model}) + '\n')
+
+
 def dot(parent, text):
     """A coloured status dot with its text."""
     frame = tk.Frame(parent, bg='white')
@@ -362,7 +381,8 @@ class App:
 
         top = tk.Frame(root, bg='white')
         top.pack(fill='x', padx=12, pady=(12, 6))
-        tk.Label(top, text=cfg['task'], font=('DejaVu Sans', 16, 'bold'), bg='white').pack(side='left')
+        self.title = tk.Label(top, font=('DejaVu Sans', 16, 'bold'), bg='white')
+        self.title.pack(side='left')
         for text, command, color in (
             ('■  Stop', self.stop, '#cf222e'),
             ('●  Start session', self.start, '#1a7f37'),
@@ -385,10 +405,16 @@ class App:
         bar.pack(fill='x', padx=12)
         tk.Label(bar, text='Session', font=BIG, bg='white').pack(side='left')
         self.session = tk.StringVar(value=cfg['session'])
-        entry = tk.Entry(bar, textvariable=self.session, font=FONT, width=40, relief='solid', bd=1)
-        entry.pack(side='left', padx=8)
-        entry.bind('<Return>', lambda _: self.use_session())
-        tk.Button(bar, text='Use', font=FONT, relief='solid', bd=1, command=self.use_session).pack(side='left')
+        self.model_name = session_model(cfg['session'])  # the trainer's model: named by the session it began in
+        # A saved session to pick, or a new name typed in: the next task.
+        self.picker = ttk.Combobox(bar, textvariable=self.session, font=FONT, width=36, values=saved_sessions())
+        self.picker.pack(side='left', padx=8)
+        self.fresh = tk.BooleanVar(value=False)
+        for text, value in (('continue this model', False), ('new model', True)):
+            tk.Radiobutton(bar, text=text, variable=self.fresh, value=value, font=FONT, bg='white').pack(side='left')
+        tk.Button(bar, text='Save & switch', font=FONT, relief='solid', bd=1, command=self.switch).pack(
+            side='left', padx=8
+        )
         self.command_label = tk.Label(bar, font=FONT, bg='white', fg='#57606a')
         self.command_label.pack(side='left', padx=16)
         self.use_session()
@@ -502,12 +528,53 @@ class App:
         self._screen = 'No model yet'
 
     def use_session(self):
-        name = self.session.get().strip().replace(' ', '_')
+        """Send this session's episodes to the trainer and say how to record them; its file says which model."""
+        name = self.sender.session if self.session.get() == '' else self.session.get().strip().replace(' ', '_')
         self.session.set(name)
         self.sender.use(name)
-        self.command_label.config(
-            text=f'record demos with:  scripts/run_teleop.sh --session {name}    (prompt: "{name.replace("_", " ")}")'
-        )
+        save_session(name, self.model_name)
+        self.picker.config(values=saved_sessions())
+        self.title.config(text=name.replace('_', ' '))
+        self.command_label.config(text=f'record with:  scripts/run_teleop.sh --session {name}')
+
+    def switch(self):
+        """Keep this session and go to the picked one: a saved session comes back with its model; a new name starts
+        a task on this model (continue) or on an untrained one (new model). The trainer keeps the model it leaves."""
+        from tkinter import messagebox
+
+        name = self.session.get().strip().replace(' ', '_')
+        if not name or name == self.sender.session:
+            self.session.set(self.sender.session)
+            return
+        if self.robot.recording:
+            messagebox.showinfo('Switch session', 'An episode is recording: stop it (and save or discard) first.')
+            self.session.set(self.sender.session)
+            return
+        known = name in saved_sessions()
+        model = session_model(name) if known else (name if self.fresh.get() else self.model_name)
+        if model != self.model_name:  # the trainer keeps this model and brings back (or starts) the other
+            tr = self.trainer
+            request = json.dumps({'save': self.model_name, 'load': model})
+            subprocess.Popen(
+                [
+                    'ssh',
+                    '-o',
+                    'BatchMode=yes',
+                    tr.host,
+                    f'cat > {tr.live}/switch.tmp && mv {tr.live}/switch.tmp {tr.live}/switch',
+                ],
+                stdin=subprocess.PIPE,
+            ).communicate(request.encode())
+            tr.history.clear()
+            tr.models, tr.status = [], None
+            self.robot.engage(False)  # a model of the other session no longer drives
+            self.selector, self.note, self.mode = Selector(), '', 'hand'
+            self.robot.show_mode('hand')
+            self._mode_shown = 'hand'
+            self.robot.show_model('No model yet')
+            self._screen = 'No model yet'
+        self.model_name = model
+        self.use_session()
 
     def stop(self):
         self.recorder.stop()
@@ -608,6 +675,7 @@ class App:
         and the window engages the policy when one starts in policy mode."""
         cfg = yaml.safe_load((AI / self.cfg['serve_config']).read_text())
         cfg['inference'].pop('episodes', None)
+        cfg['inference']['task'] = self.sender.session.replace('_', ' ')  # the prompt this session's episodes carry
         cfg['inference']['chunk'] = LIVE_CHUNK  # its own plan topic: another session's server never reaches it
         path = self.run / 'serve.yaml'
         path.write_text(yaml.safe_dump(cfg, sort_keys=False))

@@ -90,3 +90,13 @@ def test_add_needs_frames_and_passes():
         s.add([], passes=1)
     with pytest.raises(ValueError):
         s.add([1], passes=0)
+
+
+def test_a_saved_sampler_draws_the_same_batches_when_loaded():
+    a = QuotaSampler(range(10), 0.5, 4, torch.Generator().manual_seed(0))
+    a.add(range(10, 20), 3)
+    next(iter(a))
+    saved = a.state_dict()
+    b = QuotaSampler([], 0.5, 4, torch.Generator().manual_seed(1))
+    b.load_state_dict(saved)
+    assert b.owed == a.owed and list(b) == list(a)
