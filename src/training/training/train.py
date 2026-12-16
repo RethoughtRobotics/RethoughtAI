@@ -1404,7 +1404,7 @@ def live_rounds(
     if template is not None:  # compile before the first episode, on zeros of a training batch's shapes
         status('compiling')
         ds = FitFrames(template, camera_keys, fit) if fit else template
-        one = collate_fn([ds[0]] * args.batch_size)
+        one = (collate_fn or torch.utils.data.default_collate)([ds[0]] * args.batch_size)
         warm_up(prepared({k: torch.zeros_like(v) if torch.is_tensor(v) else v for k, v in one.items()}))
         logger.info('live: compiled, waiting for the first episode')
     dl = None
