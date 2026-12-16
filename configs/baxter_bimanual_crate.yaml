@@ -71,11 +71,11 @@ inference:
       merge: {type: latest}
       overrides: {num_steps: 10}
     multi_task_dit_bimanual:
-      # SweepTrash DiTs: a plan every 20 steps, played as sent, each continuing the one playing (inpaint):
-      # a stroke runs most of its length before the next plan takes over. Replanned more often, only each
-      # plan's slow start runs; played to the end, its fast tail flings the cubes. A _lead<N>ms dataset
+      # Real-time chunking (Black et al. 2025): a plan every 8 of its 31 steps, each inpainted over the 23
+      # steps of the one playing (inference/inpaint.py, RTC's soft mask), so a new plan cannot turn away
+      # from the motion under way, and a missed plan still leaves 0.9 s to play. A _lead<N>ms dataset
       # already leads its labels, so no run-time lead is added.
-      every: 20
+      every: 8
       merge: {type: latest}
       overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
       # inpaint: each chunk continues the one playing (inference/inpaint.py), for the teleop's plan input
