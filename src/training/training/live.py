@@ -1,6 +1,9 @@
 """Live correction rounds: one window to run a session, watch it and pick the model the robot serves.
 
-    scripts/live_train training/live/crate.yaml
+    scripts/live_train
+
+The task is typed (or picked) in the window: its name is the prompt, the recorder's session and the folder that
+keeps the session's files. What every task shares is training/live/defaults.yaml.
 
 The window starts and stops only the processes it owns (the rollout recorder and the policy). It reads the trainer
 on the GPU machine (train.py --live_dir, its status.json and models) over ssh, the robot's topics over ROS: the
@@ -241,10 +244,10 @@ class Trainer:
         threading.Thread(target=self._poll, daemon=True).start()
 
     def use(self, run):
-        """Watch trainer run RUN from now on."""
+        """Watch trainer run RUN (None: none yet) from now on."""
         self.run = run
-        self.run_dir = f'{self.root}/runs/{run}'
-        self.live = f'{self.run_dir}/live'
+        self.run_dir = f'{self.root}/runs/{run}' if run else None
+        self.live = f'{self.run_dir}/live' if run else None
         self.starting = None  # the job log's last line until the trainer writes its status
         self.status, self.models, self.gpu, self.error = None, [], '', None
         self.history = []  # (time, step, loss, owed, lr, phase)
@@ -255,6 +258,9 @@ class Trainer:
             time.sleep(3)
 
     def _poll_once(self):
+        if self.run is None:
+            self.starting = 'no trainer: Start trainer'
+            return
         command = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
             'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total --format=csv,noheader; '
@@ -285,10 +291,10 @@ class Sender:
     present when the window opens belong to earlier sessions and stay here.
     """
 
-    def __init__(self, cfg, trainer):
+    def __init__(self, session, trainer):
         self.trainer = trainer
         self.sent, self.last, self.error = [], None, None
-        self.use(cfg['session'])
+        self.use(session)
         threading.Thread(target=self._send, daemon=True).start()
 
     def use(self, session):
@@ -314,6 +320,9 @@ class Sender:
 
     def _send(self):
         while True:
+            if self.trainer.run is None:  # no trainer yet: the episodes wait here
+                time.sleep(2)
+                continue
             for kind, src in sorted(self._finished() - self.old, key=lambda x: str(x[1])):
                 sent = self.name(kind, src.name)
                 if sent in self.sent:
@@ -369,15 +378,16 @@ def dot(parent, text):
 class App:
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        self.run = Path(cfg['root']) / f'{cfg["name"]}_{datetime.now():%Y%m%d_%H%M}'
+        session = (saved_sessions() or ['New_task'])[0]  # the last task worked on
+        self.run = Path(cfg['root']) / f'{session}_{datetime.now():%Y%m%d_%H%M}'
         self.recorder = Owned(self.run / 'logs' / 'recorder.log')
         self.policy = Owned(self.run / 'logs' / 'policy.log')
-        self.serving = cfg.get('deploy')  # none for a fresh model: nothing is served until it makes one
+        self.serving = None  # nothing is served until the trainer makes a model and one is picked
         self.bags = 0
         self.robot = Robot()
         # The run the session last trained on (Start trainer records it), else the config's.
-        self.trainer = Trainer(cfg, read_session(cfg['session']).get('trainer_run', cfg['trainer_run']))
-        self.sender = Sender(cfg, self.trainer)
+        self.trainer = Trainer(cfg, read_session(session).get('trainer_run'))
+        self.sender = Sender(session, self.trainer)
         self.selector, self.loading, self.note = Selector(), None, ''
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
         self._asked = 0.0  # when the window last asked the runtime to engage or release
@@ -388,7 +398,7 @@ class App:
         self._light, self._screen = None, None
 
         root = self.root = tk.Tk()
-        root.title(f'Live training: {cfg["name"]}')
+        root.title('Live training')
         root.configure(bg='white')
         root.geometry('1500x1000')
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -423,8 +433,8 @@ class App:
         bar = tk.Frame(root, bg='white')
         bar.pack(fill='x', padx=12)
         tk.Label(bar, text='Session', font=BIG, bg='white').pack(side='left')
-        self.session = tk.StringVar(value=cfg['session'])
-        self.model_name = session_model(cfg['session'])  # the trainer's model: named by the session it began in
+        self.session = tk.StringVar(value=session)
+        self.model_name = session_model(session)  # the trainer's model: named by the session it began in
         # A saved session to pick, or a new name typed in: the next task.
         self.picker = ttk.Combobox(bar, textvariable=self.session, font=FONT, width=36, values=saved_sessions())
         self.picker.pack(side='left', padx=8)
@@ -584,6 +594,12 @@ class App:
         ]
         log = self.run / 'logs' / f'{run}.log'
         log.parent.mkdir(parents=True, exist_ok=True)
+        # The session's own record of this run: the exact settings it started with.
+        runs = AI / 'recorder' / 'data' / self.sender.session / 'trainer_runs'
+        runs.mkdir(parents=True, exist_ok=True)
+        (runs / f'{run}.yaml').write_text(
+            yaml.safe_dump({'command': command[1:], 'started': datetime.now().isoformat(timespec='seconds')})
+        )
         self.note = f'starting trainer {run}'
 
         def start():
@@ -635,6 +651,10 @@ class App:
             self.robot.show_model('No model yet')
             self._screen = 'No model yet'
         self.model_name = model
+        run = read_session(name).get('trainer_run') if known else None
+        if run and run != self.trainer.run:  # the session's own trainer
+            self.trainer.use(run)
+        self.run = Path(self.cfg['root']) / f'{name}_{datetime.now():%Y%m%d_%H%M}'
         self.use_session()
 
     def stop(self):
@@ -1014,7 +1034,7 @@ class App:
 
 
 def main() -> None:
-    cfg = yaml.safe_load(Path(sys.argv[1]).read_text())
+    cfg = yaml.safe_load((AI / 'training' / 'live' / 'defaults.yaml').read_text())
     app = App(cfg)
     for sig in (signal.SIGINT, signal.SIGTERM):  # stopped from a shell, it still stops what it started
         signal.signal(sig, lambda *_: app.root.after(0, app.close))
