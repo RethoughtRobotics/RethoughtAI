@@ -287,8 +287,7 @@ class Trainer:
 class Sender:
     """Sends each demo the session's exporter finishes (a shard with done.json) to the trainer's inbox.
 
-    The shard goes over first and its done.json last, so the trainer never reads a half-sent episode. Shards
-    present when the window opens belong to earlier sessions and stay here.
+    The shard goes over first and its done.json last, so the trainer never reads a half-sent episode.
     """
 
     def __init__(self, session, trainer):
@@ -298,12 +297,11 @@ class Sender:
         threading.Thread(target=self._send, daemon=True).start()
 
     def use(self, session):
-        """Watch SESSION's exports (run_teleop.sh --session SESSION) from now on; earlier ones are not sent."""
+        """Send SESSION's exports (run_teleop.sh --session SESSION) the trainer does not have, earlier ones too."""
         datasets = AI / 'recorder' / 'data' / 'datasets'
         self.shards = datasets / f'{session}_measured_lead6_inpainted.shards'
         self.rollout_shards = datasets / f'{session}_rollouts_measured_lead6_inpainted.shards'
         self.session, self.sent = session, []
-        self.old = self._finished()
 
     def name(self, kind, episode):
         """The trainer's name for a demo or rollout: unique across sessions, the session (its prompt) first."""
@@ -323,9 +321,10 @@ class Sender:
             if self.trainer.run is None:  # no trainer yet: the episodes wait here
                 time.sleep(2)
                 continue
-            for kind, src in sorted(self._finished() - self.old, key=lambda x: str(x[1])):
+            have = {e['name'] for e in (self.trainer.status or {}).get('episodes', [])}
+            for kind, src in sorted(self._finished(), key=lambda x: str(x[1])):
                 sent = self.name(kind, src.name)
-                if sent in self.sent:
+                if sent in self.sent or sent in have:
                     continue
                 dst = f'{self.trainer.host}:{self.trainer.live}/episodes/{sent}/'
                 rsync = ['rsync', '-a', f'--bwlimit={UPLOAD_KBPS}', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
@@ -499,6 +498,7 @@ class App:
 
         self.refresh()
         self.redraw()
+        self.check_recorder()
 
     def table(self, parent, title, columns, widths):
         frame = tk.LabelFrame(parent, text=title, font=BIG, bg='white', bd=1, relief='solid')
@@ -574,7 +574,26 @@ class App:
         save_session(name, self.model_name, self.trainer.run)
         self.picker.config(values=saved_sessions())
         self.title.config(text=name.replace('_', ' '))
-        self.command_label.config(text=f'record with:  scripts/run_teleop.sh --session {name}')
+        self.command_label.config(text=f'record with:  scripts/run_teleop.sh --session {name}', fg='#57606a')
+
+    def check_recorder(self):
+        """Say so in red when the newest recording is in another session's folder than this task's."""
+        data = AI / 'recorder' / 'data'
+        newest = max(
+            ((d.stat().st_mtime, d.parent.name) for d in data.glob('*/episode_*/') if d.parent.name != 'datasets'),
+            default=None,
+        )
+        if newest and newest[1] != self.sender.session and time.time() - newest[0] < 3600:
+            self.command_label.config(
+                text=f'recording goes to {newest[1]}, not {self.sender.session}: '
+                f'record with --session {self.sender.session}, or pick {newest[1]} here',
+                fg='#cf222e',
+            )
+        else:
+            self.command_label.config(
+                text=f'record with:  scripts/run_teleop.sh --session {self.sender.session}', fg='#57606a'
+            )
+        self.root.after(10_000, self.check_recorder)
 
     def start_trainer(self):
         """Start a fresh live trainer on the GPU machine (training/run.py, the config's recipe) and watch it."""
