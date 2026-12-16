@@ -550,8 +550,8 @@ def train(args):
     )
 
     # ── stats ─────────────────────────────────────────────────────────────────
-    if args.init_from and args.vision_encoder:
-        raise SystemExit("--vision_encoder with --init_from: the checkpoint's encoder and image stats are kept")
+    if args.init_from and (args.vision_encoder or args.vision_model or args.image_size or args.n_obs_steps):
+        raise SystemExit("--init_from keeps the checkpoint's encoder, image size and observation steps")
     # An update from a training checkpoint (checkpoints/NNNNNN, with its optimizer) continues that run: its weights and
     # Adam state, no warmup by default, at --lr (a step up from the base's rate, say). A bare model folder or Hub model
     # has no optimizer state, so the update starts a fresh optimizer with a warmup instead.
@@ -585,6 +585,18 @@ def train(args):
                 raise SystemExit('--vision_encoder: Multi-Task DiT only')
             VISION_RECIPES[args.vision_encoder].apply(policy_cfg)
             logger.info(f'Vision encoder: {args.vision_encoder} {VISION_RECIPES[args.vision_encoder]}')
+        if args.vision_model or args.image_size:
+            if not getattr(policy_cfg, 'image_resize_pad', False):
+                raise SystemExit('--vision_model, --image_size: a padded recipe (--vision_encoder dinov3)')
+            if args.vision_model:  # another size of the recipe's backbone family, e.g. DINOv3 ViT-S+/16
+                policy_cfg.vision_encoder_name = args.vision_model
+            if args.image_size:
+                policy_cfg.image_resize_shape = (args.image_size, args.image_size)
+            logger.info(f'Vision: {policy_cfg.vision_encoder_name} at {policy_cfg.image_resize_shape}')
+        if args.n_obs_steps:
+            if args.policy_type != 'multi_task_dit':
+                raise SystemExit('--n_obs_steps: Multi-Task DiT only')
+            policy_cfg.n_obs_steps = args.n_obs_steps
         action_offsets = list(policy_cfg.action_delta_indices)
         # TCP-relative action stats depend on the horizon (later steps drift further from the
         # current pose) and on where the window starts, so the cache is keyed by both.
@@ -642,8 +654,9 @@ def train(args):
         f'({len(train_episodes)} training episodes: {train_episodes[:5]}...)'
     )
     delta_timestamps = {'action': [k / FPS for k in action_offsets]}
-    if policy_cfg.n_obs_steps > 1:
-        # Observation history (e.g. DiT: frames t-1 and t) for the state and every kept camera.
+    if policy_cfg.n_obs_steps > 1 or policy_cfg.type == 'multi_task_dit':
+        # Observation history (e.g. DiT: frames t-1 and t) for the state and every kept camera. The DiT expects
+        # the time axis even at one step, so it always gets the window.
         ds_meta = LeRobotDatasetMetadata(args.dataset_repo_id, root=dataset_dir)
         obs_keys = ['observation.state'] + (args.cameras or list(ds_meta.camera_keys))
         for key in obs_keys:
@@ -1329,6 +1342,13 @@ def parse_args():
         default=None,
         help="Multi-Task DiT vision recipe from vision_encoders.VISION_RECIPES (default: the config's, clip)",
     )
+    p.add_argument(
+        '--vision_model',
+        default=None,
+        help='Hugging Face backbone within the recipe, e.g. facebook/dinov3-vits16plus-pretrain-lvd1689m',
+    )
+    p.add_argument('--image_size', type=int, default=None, help="Square side cameras are padded to (recipe's: 224)")
+    p.add_argument('--n_obs_steps', type=int, default=None, help='Multi-Task DiT observation steps (default 2)')
     p.add_argument(
         '--vision_lr_multiplier',
         type=float,
