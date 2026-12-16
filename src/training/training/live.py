@@ -37,6 +37,7 @@ CAMERAS = {
 }
 RATES = {'joint states': '/robot/joint_states', **CAMERAS}
 NAVIGATOR = '/robot/navigators/left_navigator/state'  # free: the right one's OK homes the arms (run_teleop.sh)
+RIGHT_LIGHTS = ('right_inner_light', 'right_outer_light')  # policy mode's state (App.navigate)
 LIGHT = 'left_outer_light'  # the inner one is the recorder's recording light
 ENGAGED = '/policy/both/engaged'  # the runtime driving the arms: no model is swapped then
 PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
@@ -198,8 +199,13 @@ class Robot:
         """Two lines on Baxter's head screen, drawn by the recorder's or runtime's screen (recorder.screen)."""
         self.model_pub.publish(self.String(data=text))
 
-    def light(self, on):
-        self.io.publish(self.Command(name=LIGHT, value=bool(on)))
+    def light(self, on, name=LIGHT):
+        self.io.publish(self.Command(name=name, value=bool(on)))
+
+    @property
+    def driving(self):
+        """Engaged, by a runtime that is running: a stopped runtime's last latched message says nothing."""
+        return self.engaged and self.engage_client.service_is_ready()
 
     def _tick(self, topic):
         now = time.time()
@@ -334,6 +340,7 @@ class App:
         self._asked = 0.0  # when the window last asked the runtime to engage or release
         self.held_off = False  # B was pressed: no engaging until the next rollout starts
         self._mode_shown = None
+        self._right = None  # the right arm's lights as last set
         self.load_started, self.load_seconds = 0.0, 25.0  # the bar's estimate: the last load's duration
         self._light, self._screen = None, None
 
@@ -540,14 +547,14 @@ class App:
                 elif event[1] and self.mode == 'policy' and not sel.serving and not self.loading:
                     sel.choice = None  # nothing served: load the newest; the check below engages it once loaded
                     self.load(sel.ok(n))
-            elif self.loading or r.engaged:
+            elif self.loading or r.driving:
                 self.note = 'busy loading' if self.loading else 'the policy is driving: stop it first'
             else:
                 self.load(sel.ok(n) if event[0] == 'ok' else sel.back(n))
         # The model drives exactly while a rollout records in policy mode with a model loaded. Asked again each
         # second while the runtime disagrees: a request can be lost (a runtime still starting) or overtaken.
         want = self.mode == 'policy' and r.recording and bool(sel.serving) and not self.loading and not self.held_off
-        if want != r.engaged and time.time() - self._asked > 1.0:
+        if want != r.driving and time.time() - self._asked > 1.0 and r.engage_client.service_is_ready():
             print(f'{time.strftime("%T")} engage {want} (engaged {r.engaged})', flush=True)
             r.engage(want)
             self._asked = time.time()
@@ -569,8 +576,20 @@ class App:
         shown = self.mode
         if self.mode == 'policy' and self.loading:
             shown = 'policy loading'
-        elif self.mode == 'policy' and sel.serving and not r.engaged and not r.recording:
+        elif self.mode == 'policy' and sel.serving and not r.driving and not r.recording:
             shown = 'policy ready'
+        # The right arm's lights, seen from where the operator stands: off in hand mode; in policy mode a fast blink
+        # while a model loads, steady when ready, a slow blink while a rollout runs (or no model is loaded).
+        tick = time.time()
+        right = {
+            'policy loading': int(tick * 4) % 2 == 0,
+            'policy ready': True,
+            'policy': int(tick) % 2 == 0,
+        }.get(shown, False)
+        if right != self._right:
+            for name in RIGHT_LIGHTS:
+                r.light(right, name)
+            self._right = right
         if shown != self._mode_shown:
             r.show_mode(shown)
             self._mode_shown = shown
@@ -845,6 +864,9 @@ class App:
 
     def close(self):
         self.stop()
+        for name in (*RIGHT_LIGHTS, LIGHT):  # the arm's lights say nothing once the window is gone
+            self.robot.light(False, name)
+        self.robot.show_mode('hand')
         self.root.destroy()
 
 
