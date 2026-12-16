@@ -38,6 +38,7 @@ from inference.claim import Claimed
 from inference.inpaint import soft_mask
 from inference.policy_node import image_type
 
+BLEND = 8  # steps (0.27 s at 30 Hz) over which a fresh plan leaves the arms' poses for the model's own
 STALE = 0.5
 MAX_TCP_SKEW = 0.1
 ARMS = ('left', 'right')
@@ -329,7 +330,9 @@ class BimanualPolicyNode:
         if self.inpaint and known is None and self._observed_pose is not None:
             # No plan to continue (the first, or one dropped by a squeeze or its release): start from where the arms
             # are, not wherever the model's first step lands; the arm would lunge there.
-            known = self._observed_pose[None, :].copy(), soft_mask(1, 1, 1)
+            # Held over BLEND steps with weights falling from 1 to 0, so the plan leaves the arm smoothly: one pinned
+            # step left the model's second step wherever its own plan began, a one-step lurch.
+            known = np.repeat(self._observed_pose[None, :], BLEND, axis=0), soft_mask(BLEND, 1, BLEND)
         history = self._history(t) if self.n_obs_steps > 1 else ()
         actions = self.policy(obs, prev=known, history=history)  # RAW absolute [left p3,q4, right p3,q4]
         published = self._publish(t, actions, generation)

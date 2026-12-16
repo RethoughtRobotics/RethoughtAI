@@ -14,7 +14,7 @@ from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Bool, Empty, String
 
 from adapter.lerobot_export import JOINTS
-from inference.bimanual_policy_node import ARMS, STALE, BimanualPolicyNode
+from inference.bimanual_policy_node import ARMS, BLEND, STALE, BimanualPolicyNode
 from inference.claim import CLAIM, CLAIM_TOPIC
 
 CFG = {
@@ -637,7 +637,8 @@ def test_a_fresh_plan_starts_where_the_arms_are(make):
     server.inpaint = True
     assert server._step()
     known, weights = policy.prevs[0]
-    assert known.shape == (1, 14) and list(weights) == [1.0]
+    assert known.shape == (BLEND, 14) and weights[0] == 1.0 and weights[-1] < 0.2
+    assert np.all(np.diff(weights) <= 0) and np.allclose(known, known[0])  # held, released smoothly
     tcp = server._observed_tcp
     assert np.allclose(known[0, :3], tcp['left']) and np.allclose(known[0, 7:10], tcp['right'])
 
