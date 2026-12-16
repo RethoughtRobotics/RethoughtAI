@@ -263,7 +263,8 @@ class Trainer:
             return
         command = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
-            'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total --format=csv,noheader; '
+            'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,uuid --format=csv,noheader; '
+            'echo; nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader; '
             f'echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
         )
         try:
@@ -475,6 +476,10 @@ class App:
             image = tk.Label(cams, bg='#eaeef2', width=THUMB // 8, height=10)
             image.grid(row=1, column=i, padx=6, pady=(0, 6))
             self.thumbs[topic] = image
+        gpu = tk.LabelFrame(middle, text='GPUs', font=BIG, bg='white', bd=1, relief='solid')
+        gpu.pack(side='left', fill='y', padx=(8, 0))
+        self.gpu_canvas = tk.Canvas(gpu, width=300, height=170, bg='white', highlightthickness=0)
+        self.gpu_canvas.pack(padx=6, pady=6)
 
         tables = self.tables = tk.Frame(root, bg='white')
         tables.pack(fill='both', expand=True, padx=12, pady=6)
@@ -986,8 +991,46 @@ class App:
         rows = sorted((r for r in rows if r[0] > since), reverse=True)
         return [(n, datetime.fromtimestamp(t).strftime('%H:%M:%S'), *rest) for t, n, *rest in rows]
 
+    def draw_gpus(self):
+        """The trainer machine's GPUs: a bar each for compute and memory, and how many processes share it."""
+        c, tr = self.gpu_canvas, self.trainer
+        c.delete('all')
+        cards, apps = [], []
+        for line in tr.gpu.splitlines():
+            parts = [x.strip() for x in line.split(',')]
+            if len(parts) == 5:
+                cards.append(parts)
+            elif len(parts) == 2:
+                apps.append(parts[0])
+        if not cards:
+            c.create_text(8, 10, text=f'{tr.name}: no reading yet', anchor='nw', font=FONT)
+            return
+        width = int(c['width']) - 16
+        for i, (index, util, used, total, uuid) in enumerate(cards):
+            y = 8 + i * 80
+            util, used, total = float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
+            shared = apps.count(uuid)
+            mine = ' (trainer)' if index == str(self.cfg['trainer_gpu']) else ''
+            c.create_text(
+                8,
+                y,
+                text=f'{tr.name} GPU {index}{mine}: {shared} process{"es" * (shared != 1)}',
+                anchor='nw',
+                font=FONT,
+            )
+            for row, (label, share, text) in enumerate((
+                ('compute', util / 100, f'{util:.0f} %'),
+                ('memory', used / total, f'{used / 1024:.1f} / {total / 1024:.0f} GB'),
+            )):
+                top = y + 22 + row * 24
+                c.create_rectangle(8, top, 8 + width, top + 18, outline='#57606a')
+                color = '#cf222e' if share > 0.9 else '#1a7f37'
+                c.create_rectangle(8, top, 8 + width * min(share, 1.0), top + 18, fill=color, outline='')
+                c.create_text(12, top + 9, text=f'{label}  {text}', anchor='w', font=FONT)
+
     def refresh(self):
         r, tr = self.robot, self.trainer
+        self.draw_gpus()
         joints = r.rate(RATES['joint states'])
         self.light('robot', 'ok' if joints > 50 else 'bad', f'{joints:.0f} Hz')
         self.light(
@@ -1048,7 +1091,7 @@ class App:
             ))
         if s is not None:
             sps = s.get('steps_per_s')
-            gpus = (g.split(',') for g in tr.gpu.splitlines())
+            gpus = (g.split(',') for g in tr.gpu.splitlines() if g.count(',') == 4)
             usage = '  '.join(f'GPU{g[0]} {g[1].strip()} {int(g[2].split()[0]) / 1024:.0f}G' for g in gpus)
             processes.append((tr.name, 'trainer', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
         se = self.sender
