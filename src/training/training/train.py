@@ -1708,8 +1708,12 @@ def parse_args():
         p.error('--corrections_share must be in (0, 1)')
     if (args.replay is None) != (args.passes is None):
         p.error('--replay and --passes go together')
-    if args.passes is not None and (args.corrections_share is not None or not args.corrections_repo_id):
-        p.error('--replay/--passes: the new data is --corrections_repo_id, and they replace --corrections_share')
+    if args.passes is not None and (
+        args.corrections_share is not None or not (args.corrections_repo_id or args.live_dir)
+    ):
+        p.error(
+            '--replay/--passes: the new data is --corrections_repo_id or --live_dir; they replace --corrections_share'
+        )
     if args.corrections_share_episodes and not args.corrections_repo_id:
         p.error('--corrections_share_episodes needs an extra dataset (--corrections_repo_id)')
     if args.corrections_share_episodes and args.pcgrad:
