@@ -47,6 +47,7 @@ from .augment import ABCAugment
 from .ckpt_sync import CheckpointSync
 from .compute_stats import compute_stats
 from .plan_metrics import plan_stats, sample_plans
+from .quota_sampler import QuotaSampler
 from .replay_sampler import ReplaySampler
 from .warmstart import (
     SOURCE_KEY,
@@ -681,10 +682,10 @@ def train(args):
         if args.corrections_interventions_only:  # who drove each chunk step, for the loss mask
             corr_timestamps = {**delta_timestamps, 'intervention': delta_timestamps['action']}
 
-        def correction_set(episodes):
+        def correction_set(episodes, repo_id=args.corrections_repo_id, root=args.corrections_dir):
             base = LeRobotDataset(
-                repo_id=args.corrections_repo_id,
-                root=args.corrections_dir,
+                repo_id=repo_id,
+                root=root,
                 delta_timestamps=corr_timestamps,
                 episodes=episodes,
                 video_backend=args.video_backend,
@@ -1081,6 +1082,28 @@ def train(args):
         optimizer.step()
         return loss, output_dict
 
+    if args.live_dir:
+        if corrections is None or args.passes is None:
+            raise SystemExit('--live_dir: needs the corrections dataset (replayed) and --passes')
+        live_rounds(
+            Path(args.live_dir),
+            args,
+            quota_old=base_indices + new,
+            parts=[demo_frames, corr_frames],
+            correction_set=correction_set,
+            policy_cfg=policy_cfg,
+            camera_keys=train_dataset.meta.camera_keys,
+            collate_fn=collate_fn,
+            device=device,
+            train_step=train_step,
+            save=save,
+            scheduler=scheduler,
+            optimizer=optimizer,
+            policy=policy,
+            augment=augment,
+        )
+        return
+
     if args.decay_from:
         # Only decay branches, each from a saved stable checkpoint (weights, optimizer state, step), as the
         # training loop branches them; saved under OUTPUT/decayed as they would have been.
@@ -1225,6 +1248,141 @@ def train(args):
     logger.info('Training complete.')
 
 
+def live_rounds(
+    live,
+    args,
+    quota_old,
+    parts,
+    correction_set,
+    policy_cfg,
+    camera_keys,
+    collate_fn,
+    device,
+    train_step,
+    save,
+    scheduler,
+    optimizer,
+    policy,
+    augment,
+):
+    """Train while episodes arrive (training/live.py), never ending on its own.
+
+    An episode is one exported shard in LIVE/episodes/NAME (done.json once complete). Its human frames are owed
+    --passes draws at the --replay mix (QuotaSampler), everything trained so far replayed. When nothing is owed, a
+    decay branch of --decay_frac of the steps since the last model is saved as LIVE/models/N (N = 1, 2, ...), and the
+    trunk waits at constant lr for the next episode. LIVE/status.json says what it is doing, for the window.
+    """
+    (live / 'episodes').mkdir(parents=True, exist_ok=True)
+    (live / 'models').mkdir(exist_ok=True)
+    quota = QuotaSampler(quota_old, args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
+    drop = getattr(policy_cfg, 'drop_n_last_frames', 0)
+    fit = policy_cfg.image_resize_shape if getattr(policy_cfg, 'image_resize_pad', False) else None
+    episodes, losses, t0 = [], [], time.perf_counter()
+    state = dict(step=0, since=0, models=len([d for d in (live / 'models').iterdir() if d.name.isdigit()]))
+
+    def status(phase, **extra):
+        tmp = live / 'status.json.tmp'
+        tmp.write_text(
+            json.dumps(
+                dict(
+                    phase=phase,
+                    step=state['step'],
+                    models=state['models'],
+                    owed=quota.owed,
+                    episodes=episodes,
+                    loss=float(np.mean(losses)) if losses else None,
+                    updated=time.time(),
+                    **extra,
+                )
+            )
+        )
+        tmp.replace(live / 'status.json')
+
+    def arrived():
+        known = {e['name'] for e in episodes}
+        return [d for d in sorted((live / 'episodes').iterdir()) if (d / 'done.json').exists() and d.name not in known]
+
+    def loader():
+        ds = torch.utils.data.ConcatDataset(parts)
+        ds = FitFrames(ds, camera_keys, fit) if fit else ds
+        return torch.utils.data.DataLoader(
+            ds,
+            batch_sampler=quota,
+            num_workers=args.num_workers,
+            pin_memory=device.type == 'cuda',
+            collate_fn=collate_fn,
+            prefetch_factor=2 if args.num_workers > 0 else None,
+            persistent_workers=args.num_workers > 0,
+        )
+
+    def prepared(batch):
+        for k in list(batch):
+            if 'image' in k and batch[k].dtype == torch.uint8:
+                batch[k] = batch[k].to(device, non_blocking=True).to(torch.float32) / 255.0
+        return augment(batch) if augment is not None else batch
+
+    status('starting')
+    dl = None
+    while True:
+        fresh = arrived()
+        for d in fresh:
+            base, frames = correction_set([0], repo_id=f'live/{d.name}', root=d)
+            held = intervention_mask(base.hf_dataset.with_format('numpy')['intervention'])
+            offset = sum(len(p) for p in parts)
+            human = [offset + i for i in range(len(base) - drop) if held[i]]
+            parts.append(frames)
+            if human:
+                quota.add(human, args.passes)
+            episodes.append(dict(name=d.name, frames=len(base), human=len(human), at_step=state['step']))
+            logger.info(f'live: {d.name}, {len(human)} human frames of {len(base)}, {quota.owed} draws owed')
+        if fresh or dl is None:
+            dl = loader()
+        if not quota.owed and not state['since']:
+            status('waiting')
+            time.sleep(2)
+            continue
+        if not quota.owed:  # caught up: a decay branch of the steps since the last model becomes the next model
+            length = max(1, round(args.decay_frac * state['since']))
+            quota.decay(length)
+            batches = iter(dl)
+            n = state['models'] + 1
+            status('decaying', decay_steps=length)
+            DecayBranch(policy, optimizer, length, args.decay_shape).run(
+                lambda: train_step(prepared(next(batches))), lambda: save(state['step'], live / 'models' / str(n), None)
+            )
+            (live / 'models' / str(n) / 'info.json').write_text(
+                json.dumps(
+                    dict(
+                        model=n,
+                        trunk_step=state['step'],
+                        decay_steps=length,
+                        episodes=[e['name'] for e in episodes],
+                        loss=float(np.mean(losses)) if losses else None,
+                        saved=time.time(),
+                    )
+                )
+            )
+            state.update(models=n, since=0)
+            logger.info(f'live: model {n} (trunk step {state["step"]}, decay {length} steps)')
+            continue
+        for batch in dl:
+            loss, _ = train_step(prepared(batch))
+            scheduler.step()
+            state['step'] += 1
+            state['since'] += 1
+            losses.append(loss.item())
+            losses[:] = losses[-args.log_freq :]
+            if state['step'] % args.log_freq == 0:
+                sps = state['step'] / (time.perf_counter() - t0)
+                logger.info(
+                    f'live: step {state["step"]}  loss={np.mean(losses):.4f}  owed={quota.owed}  {sps:.1f} steps/s'
+                )
+            if state['step'] % 10 == 0:
+                status('training', steps_per_s=state['step'] / (time.perf_counter() - t0))
+            if state['step'] % 50 == 0 and arrived():
+                break  # rebuild the loader with the new episode; a few prefetched batches are dropped
+
+
 def parse_args():
     p = argparse.ArgumentParser(description='Train ACT or SmolVLA on CupToContainer')
     p.add_argument('--policy_type', choices=['act', 'smolvla', 'multi_task_dit', 'vita'], required=True)
@@ -1328,6 +1486,11 @@ def parse_args():
         choices=sorted(VISION_RECIPES),
         default=None,
         help="Multi-Task DiT vision recipe from vision_encoders.VISION_RECIPES (default: the config's, clip)",
+    )
+    p.add_argument(
+        '--live_dir',
+        default=None,
+        help='Train while episodes arrive in LIVE_DIR/episodes, saving models to LIVE_DIR/models (live_rounds)',
     )
     p.add_argument(
         '--vision_lr_multiplier',

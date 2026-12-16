@@ -1,5 +1,4 @@
 import collections
-import threading
 
 import pytest
 import torch
@@ -40,24 +39,24 @@ def test_the_last_owed_draws_fill_their_batch_with_replay():
     assert len(batch) == 10 and sorted(i for i in batch if i >= 100) == [100, 101, 102]
 
 
-def test_nothing_owed_pauses_until_added_and_close_ends_it():
+def test_an_iteration_ends_when_nothing_is_owed_and_a_new_one_carries_on():
     s = QuotaSampler(old=range(50), replay=0.9, batch_size=10)
-    got, it = [], iter(s)
-    worker = threading.Thread(target=lambda: got.extend(it), daemon=True)
-    worker.start()
-    worker.join(0.2)
-    assert worker.is_alive() and not got  # paused: nothing owed
+    assert list(s) == []  # nothing owed: the trainer pauses
     s.add([100], passes=1)
-    for _ in range(100):
-        if got:
-            break
-        worker.join(0.01)
-    assert len(got) == 1 and 100 in got[0]
-    worker.join(0.2)
-    assert worker.is_alive()  # paused again
-    s.close()
-    worker.join(2)
-    assert not worker.is_alive()
+    (batch,) = list(s)
+    assert 100 in batch and s.owed == 0
+    assert list(s) == []
+
+
+def test_decay_batches_draw_their_new_part_from_the_frames_since_the_last_decay():
+    s = QuotaSampler(old=range(50), replay=0.5, batch_size=10, generator=torch.Generator().manual_seed(3))
+    s.add([100, 101], passes=1)
+    list(s)
+    s.decay(4)
+    decay = list(s)
+    assert len(decay) == 4 and all(sum(i >= 100 for i in b) >= 5 for b in decay)
+    with pytest.raises(ValueError):
+        s.decay(1)  # nothing added since
 
 
 def test_replay_draws_only_frames_trained_so_far():

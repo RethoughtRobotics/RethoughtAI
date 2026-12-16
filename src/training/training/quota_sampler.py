@@ -2,14 +2,15 @@
 
 The continuous form of ReplaySampler's rule: every frame added is owed `passes` draws, and every batch holds
 round((1 - replay) * batch_size) owed draws and the rest replayed, drawn uniformly from every frame trained so far
-(added frames included). Owed draws are taken pass by pass, each pass shuffled. With nothing owed the iterator
-waits, so the trainer pauses rather than overfit the data it has; the last owed draws of a quota fill the rest of
-their batch with replay. Use it as a DataLoader's batch_sampler: the loader iterates it in the main process, so
-add() from another thread reaches the next batch, and close() ends the iteration.
+(added frames included). Owed draws are taken pass by pass, each pass shuffled; the last owed draws of a quota fill
+the rest of their batch with replay. An iteration ends when nothing is owed, so the trainer pauses rather than
+overfit the data it has; a later add() and a new iteration carry on. Use it as a DataLoader's batch_sampler.
+
+decay(n) queues n batches of the same mix whose new part is drawn from the frames added since the last decay
+(a decay branch continues the data mix it decays from), taken by the next iteration after the owed ones.
 """
 
 import collections
-import threading
 
 import torch
 
@@ -26,30 +27,29 @@ class QuotaSampler(torch.utils.data.Sampler[list[int]]):
         self.batch_size, self.generator = batch_size, generator
         self.per_batch = max(1, round((1 - replay) * batch_size))
         self._owed = collections.deque()  # tensors of owed draws, one shuffled pass each, oldest first
-        self._ready = threading.Condition()
-        self._closed = False
+        self._recent = torch.empty(0, dtype=torch.long)  # frames added since the last decay
+        self._decay = 0
 
     @property
     def owed(self):
         """Draws still owed to the frames added."""
-        with self._ready:
-            return sum(len(t) for t in self._owed)
+        return sum(len(t) for t in self._owed)
 
     def add(self, frames, passes):
         """Owe each of `frames` `passes` draws, and replay them from now on."""
         frames = torch.as_tensor(list(frames), dtype=torch.long)
         if not len(frames) or passes <= 0:
             raise ValueError('need frames and passes > 0')
-        with self._ready:
-            for _ in range(passes):
-                self._owed.append(frames[torch.randperm(len(frames), generator=self.generator)])
-            self.old = torch.cat([self.old, frames])
-            self._ready.notify_all()
+        for _ in range(passes):
+            self._owed.append(frames[torch.randperm(len(frames), generator=self.generator)])
+        self.old = torch.cat([self.old, frames])
+        self._recent = torch.cat([self._recent, frames])
 
-    def close(self):
-        with self._ready:
-            self._closed = True
-            self._ready.notify_all()
+    def decay(self, n):
+        """Queue n decay batches: new draws from the frames added since the last decay, the rest replay."""
+        if not len(self._recent):
+            raise ValueError('nothing added since the last decay')
+        self._decay = n
 
     def _take(self, n):
         taken = []
@@ -63,15 +63,19 @@ class QuotaSampler(torch.utils.data.Sampler[list[int]]):
                 self._owed.popleft()
         return torch.cat(taken)
 
-    def __iter__(self):
+    def _batch(self, new):
         g = self.generator
-        while True:
-            with self._ready:
-                self._ready.wait_for(lambda: self._closed or self._owed)
-                if self._closed:
-                    return
-                new = self._take(self.per_batch)
-                n_old = self.batch_size - len(new)
-                old = self.old[torch.randint(len(self.old), (n_old,), generator=g)]
-            batch = torch.cat([new, old])
-            yield batch[torch.randperm(len(batch), generator=g)].tolist()
+        old = self.old[torch.randint(len(self.old), (self.batch_size - len(new),), generator=g)]
+        batch = torch.cat([new, old])
+        return batch[torch.randperm(len(batch), generator=g)].tolist()
+
+    def __iter__(self):
+        while self._owed:
+            yield self._batch(self._take(self.per_batch))
+        while self._decay:
+            self._decay -= 1
+            if not self._decay:
+                recent, self._recent = self._recent, torch.empty(0, dtype=torch.long)
+            else:
+                recent = self._recent
+            yield self._batch(recent[torch.randint(len(recent), (self.per_batch,), generator=self.generator)])
