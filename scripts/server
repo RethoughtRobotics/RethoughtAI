@@ -125,7 +125,7 @@ up() {
         docker_prepare  # after the source, which the image is built from
     else  # the environment this checkout locks (lerobot fork included); quick when it is already in sync
         push . "$REPO" pyproject.toml uv.lock
-        remote "cd $REPO && ${UV:-uv} sync --frozen -q"
+        remote "cd $REPO && ${UV:-uv} sync --frozen --inexact -q"  # --inexact: packages added there by hand stay
     fi
     if [[ -d "$model" ]]; then
         remote_model=$MODELS/$(basename "$(dirname "$model")")/$(basename "$model")
