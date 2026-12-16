@@ -1326,7 +1326,9 @@ def live_rounds(
     while True:
         fresh = arrived()
         for d in fresh:
-            base, frames = correction_set([0], repo_id=f'live/{d.name}', root=d)
+            # An exported shard holds its one episode; done.json may name another dataset's (live_episode), to replay one.
+            index = json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0)
+            base, frames = correction_set([index], repo_id=f'live/{d.name}', root=d)
             held = intervention_mask(base.hf_dataset.with_format('numpy')['intervention'])
             offset = sum(len(p) for p in parts)
             human = [offset + i for i in range(len(base) - drop) if held[i]]
