@@ -640,3 +640,34 @@ def test_a_fresh_plan_starts_where_the_arms_are(make):
     assert known.shape == (1, 14) and list(weights) == [1.0]
     tcp = server._observed_tcp
     assert np.allclose(known[0, :3], tcp['left']) and np.allclose(known[0, 7:10], tcp['right'])
+
+
+def test_a_reset_after_a_squeeze_continues_the_plan_without_moving_it_again(make):
+    """Released, the next plan moves once to the arm; a later reset (the runtime re-engaging) keeps continuing that
+    plan where it is, so the executor's fade-in eases toward a plan that stays put. B (home) drops it."""
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    node.time += 0.04
+    refresh(node)
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
+    node.send(CFG['engaged'], Bool(data=True))  # the runtime engages again after the release: a reset
+    node.time += 0.04
+    refresh(node)
+    assert server._step()  # the plan moved to the arm, once
+    anchored = server.last
+    with server.lock:
+        server._invalidate_locked()  # another reset
+    node.time += 0.04
+    refresh(node)
+    assert server._step()
+    known, _ = policy.prevs[-1]
+    steps = (node.time - anchored[0]) / server.dt
+    expected = np.interp(steps, np.arange(len(anchored[1])), anchored[1][:, 0])
+    assert known.shape[0] > 1 and known[0, 0] == pytest.approx(expected)
+    node.send(CFG['arms']['left']['home'], Empty())
+    node.time += 0.04
+    refresh(node)
+    server._step()
+    assert server.last is None or server.last[0] > anchored[0]  # never continued from before home

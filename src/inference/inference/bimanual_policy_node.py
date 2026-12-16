@@ -103,6 +103,10 @@ class BimanualPolicyNode:
         self.node, self.policy = node, policy
         self.inpaint = bool(inpaint)
         self.last = None  # (observation time, actions) of the last chunk published, for inpaint
+        # Kept through the server's resets (a squeeze, its release, re-engaging): the next plan continues it, moved
+        # once to the arm after a squeeze (_known), so the torque executor's fade-in eases toward a plan that stays
+        # put. A plan older than its own length is never continued (_known), and B (home) drops it.
+        self._forget = False
         self.latency = 0.0  # s from observation to publication of the last chunk
         self.n_obs_steps = int(getattr(policy, 'n_obs_steps', 1))
         self.samples = deque(maxlen=2 * self.n_obs_steps + 2)  # (time, observation), every half step
@@ -179,6 +183,7 @@ class BimanualPolicyNode:
 
     def _on_home(self, msg):
         with self.lock:
+            self._forget = True  # the arms go home: the plan before it is no place to continue from
             self.engaged = False
             self._invalidate_locked()
 
@@ -307,7 +312,8 @@ class BimanualPolicyNode:
         if self._reset_generation != generation:
             self.policy.reset()
             self._reset_generation = generation
-            self.last = None
+            if self._forget:
+                self.last, self._forget = None, False
         observed = self._observation()
         if observed is None:
             return False
