@@ -29,6 +29,7 @@ from geometry_msgs.msg import PoseStamped, Transform
 from moveit_msgs.msg import RobotTrajectory
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Empty
 from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
@@ -396,6 +397,16 @@ class BimanualPolicyNode:
             per = known.shape[1] // len(ARMS)
             for i, arm in enumerate(ARMS):
                 known[:, i * per : i * per + 3] += np.asarray(tcp[arm], dtype=float) - known[0, i * per : i * per + 3]
+                if self._observed_pose is not None:
+                    # Turned as the hand left the wrist: a plan keeping its old orientation snapped the wrist
+                    # back after every release. The plan's rotations, relative to its first, now start there.
+                    q = slice(i * per + 3, i * per + 7)
+                    observed = Rotation.from_quat(self._observed_pose[q])
+                    turned = (
+                        observed * Rotation.from_quat(known[0, q]).inv() * Rotation.from_quat(known[:, q])
+                    ).as_quat()
+                    turned[turned @ self._observed_pose[q] < 0] *= -1  # the observed TCP's hemisphere, as exported
+                    known[:, q] = turned
                 if self.grippers and self._observed_pose is not None:
                     # The gripper as the hand left it: a cuff button's close is the correction, not the plan's open.
                     known[:, i * per + 7] = self._observed_pose[i * per + 7]

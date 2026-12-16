@@ -713,3 +713,24 @@ def test_a_skipped_plan_says_why(make):
     assert server.skipped.startswith('stale: ') and 'left_tcp 0.60 s old' in server.skipped
     refresh(node)
     assert server._step() and server.skipped is None
+
+
+def test_after_a_squeeze_the_plan_turns_to_start_at_the_wrist_as_the_hand_left_it(make):
+    """The hand turned the wrist: the moved plan starts at the observed orientation and keeps its own turning."""
+    from scipy.spatial.transform import Rotation
+
+    server, node, policy = make()
+    server.inpaint = server.plan_released = True
+    assert server._step()
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.time += 0.04
+    refresh(node)
+    server._observation()
+    observed = Rotation.from_quat([0.0, 0.0, np.sin(0.3), np.cos(0.3)])  # turned 0.6 rad about z
+    server._observed_pose[3:7] = observed.as_quat()
+    t0, last = server.last
+    known, _ = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
+    assert (Rotation.from_quat(known[0, 3:7]) * observed.inv()).magnitude() < 1e-9
+    planned = Rotation.from_quat(last[0, 3:7]).inv() * Rotation.from_quat(last[-1, 3:7])
+    moved = Rotation.from_quat(known[0, 3:7]).inv() * Rotation.from_quat(known[-1, 3:7])
+    assert (planned.inv() * moved).magnitude() < 1e-6 or len(known) == 1
