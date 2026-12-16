@@ -41,6 +41,9 @@ RIGHT_LIGHTS = ('right_inner_light', 'right_outer_light')  # policy mode's state
 LIGHT = 'left_outer_light'  # the inner one is the recorder's recording light
 ENGAGED = '/policy/both/engaged'  # the runtime driving the arms: no model is swapped then
 PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
+# The policy server's inputs (about 9 MB/s of camera frames and states) share the link to the trainer's machine;
+# an episode sent at full rate stalled them all for up to 2 s, longer than a plan.
+UPLOAD_KBPS = 1500
 RESET = 'live_reset'  # in the session's folder: the time of the window's last Reset model; older episodes are hidden
 MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws what the selector says
 MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
@@ -306,7 +309,7 @@ class Sender:
                 if sent in self.sent:
                     continue
                 dst = f'{self.trainer.host}:{self.trainer.live}/episodes/{sent}/'
-                rsync = ['rsync', '-a', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
+                rsync = ['rsync', '-a', f'--bwlimit={UPLOAD_KBPS}', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
                 try:
                     subprocess.run([*rsync, '--exclude', 'done.json', f'{src}/', dst], check=True, capture_output=True)
                     subprocess.run([*rsync, str(src / 'done.json'), dst], check=True, capture_output=True)
