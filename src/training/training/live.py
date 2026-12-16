@@ -124,20 +124,28 @@ class Trainer:
     def __init__(self, cfg):
         run = run_py()
         srv = run.server(cfg['trainer_on'])
-        self.host, self.ssh = srv['host'], run.ssh
-        self.live = f'{srv["root"]}/runs/{cfg["trainer_run"]}/live'
+        self.host, self.ssh, self.name = srv['host'], run.ssh, srv['host'].split('.')[0]
+        self.run_dir = f'{srv["root"]}/runs/{cfg["trainer_run"]}'
+        self.live = f'{self.run_dir}/live'
+        self.starting = None  # the job log's last line until the trainer writes its status
         self.status, self.models, self.gpu, self.error = None, [], '', None
         self.history = []  # (time, step, loss, owed)
         threading.Thread(target=self._poll, daemon=True).start()
 
     def _poll(self):
         command = (
-            f'cat {self.live}/status.json; echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
-            'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total --format=csv,noheader'
+            f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
+            'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total --format=csv,noheader; '
+            f'echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
         )
         while True:
             try:
-                status, models, gpu = self.ssh(self.host, command).split('===')
+                status, models, gpu, log = self.ssh(self.host, command).split('===')
+                self.starting = log.strip().split(' INFO ')[-1] or 'job not started'
+                if not status.strip():
+                    self.gpu, self.error = gpu.strip(), None
+                    time.sleep(3)
+                    continue
                 self.status = json.loads(status)
                 self.models = [json.loads(line) for line in models.replace('}{', '}\n{').splitlines() if line.strip()]
                 self.gpu, self.error = gpu.strip(), None
@@ -308,14 +316,19 @@ class App:
         if tr.error:
             self.light('trainer', 'bad', f'unreachable ({tr.error})')
         elif s is None:
-            self.light('trainer', 'off', 'connecting')
+            self.light('trainer', 'busy', f'starting: {tr.starting}' if tr.starting else 'connecting')
         else:
             age = time.time() - s['updated']
-            if age > STALE:
+            if s['phase'] == 'compiling':
+                self.light('trainer', 'busy', f'compiling the model ({age:.0f} s)')
+            elif age > STALE:
                 self.light('trainer', 'bad', f'stopped: no update for {age:.0f} s')
             else:
-                state = 'ok' if s['phase'] == 'training' else 'busy'
-                self.light('trainer', state, f'{s["phase"]}, step {s["step"]}, {s["owed"]} draws owed')
+                state = 'ok' if s['phase'] in ('training', 'waiting') else 'busy'
+                if s['phase'] == 'waiting' and not s['episodes']:
+                    self.light('trainer', 'ok', 'ready: waiting for demo 1 (it sets the normalization)')
+                else:
+                    self.light('trainer', state, f'{s["phase"]}, step {s["step"]}, {s["owed"]} draws owed')
         self.serving_label.config(text=f'serving: {self.serving.split("/")[-1][-40:]}')
 
         rows = self.episode_rows()
@@ -346,13 +359,9 @@ class App:
             ))
         if s is not None:
             sps = s.get('steps_per_s')
-            processes.append((
-                'sheep',
-                'trainer',
-                s['phase'],
-                f'{sps:.1f} st/s' if sps else '',
-                f'GPU {tr.gpu.splitlines()[0] if tr.gpu else ""}',
-            ))
+            gpus = (g.split(',') for g in tr.gpu.splitlines())
+            usage = '  '.join(f'GPU{g[0]} {g[1].strip()} {int(g[2].split()[0]) / 1024:.0f}G' for g in gpus)
+            processes.append((tr.name, 'trainer', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
         rates = [
             (row[1], float(row[3].split()[0]))
             for row in processes

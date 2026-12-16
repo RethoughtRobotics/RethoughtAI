@@ -1120,13 +1120,54 @@ def train(args):
                 base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
             )
 
+        def warm_up(batch):
+            """Compile on `batch` (any values, the real shapes) without changing a weight: no optimizer step."""
+            before = {k: v.detach().clone() for k, v in policy.state_dict().items()}
+            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=use_autocast):
+                loss, _ = model(preprocessor(batch))
+            loss.backward()
+            optimizer.zero_grad(set_to_none=True)
+            policy.load_state_dict(before)
+            if any(not torch.equal(v, before[k]) for k, v in policy.state_dict().items()):
+                raise RuntimeError('warm-up changed the weights')
+
+        def restat(root, index, path):
+            """Normalize by the first episode: compiled once, the policy takes the new stats outside the graph."""
+            nonlocal preprocessor, postprocessor
+            new = compute_stats(
+                f'live/{root.name}',
+                root,
+                path,
+                args.video_backend,
+                chunk_size,
+                action_offsets[0],
+                [index],
+                args.actions,
+            )
+            if state_dims is not None:
+                new = select_state_stats(new, state_dims)
+            if args.vision_encoder and VISION_RECIPES[args.vision_encoder].pretraining_stats:
+                new.update({k: v for k, v in stats_json.items() if k.startswith('observation.images.')})
+            stats_json.clear()
+            stats_json.update(new)  # in place: the episode datasets and every save read this dict
+            preprocessor, postprocessor = make_pre_post_processors(
+                policy_cfg=policy_cfg, dataset_stats=_json_stats_to_tensors(stats_json, device)
+            )
+
+        fresh = corrections is None
+        if fresh and args.init_from:
+            raise SystemExit('--live_dir: a fresh model (no corrections) starts untrained, not --init_from')
         live_rounds(
             Path(args.live_dir),
             args,
-            # Continued: the demos and earlier corrections replayed. Fresh: the first episodes, which set the stats.
-            quota_old=base_indices + new if corrections is not None else list(sampler.indices),
-            parts=[demo_frames, corr_frames] if corrections is not None else [train_dataset],
-            correction_set=correction_set if corrections is not None else demo_set,
+            # Continued: the demos and earlier corrections replayed. Fresh: nothing yet; the first episode sets
+            # the stats and the training set only gives the shapes the model compiles for.
+            quota_old=[] if fresh else base_indices + new,
+            parts=[] if fresh else [demo_frames, corr_frames],
+            correction_set=demo_set if fresh else correction_set,
+            template=train_dataset if fresh else None,
+            warm_up=warm_up,
+            restat=restat if fresh else None,
             policy_cfg=policy_cfg,
             camera_keys=train_dataset.meta.camera_keys,
             collate_fn=collate_fn,
@@ -1300,6 +1341,9 @@ def live_rounds(
     optimizer,
     policy,
     augment,
+    template=None,
+    warm_up=None,
+    restat=None,
 ):
     """Train while episodes arrive (training/live.py), never ending on its own.
 
@@ -1357,13 +1401,22 @@ def live_rounds(
                 batch[k] = batch[k].to(device, non_blocking=True).to(torch.float32) / 255.0
         return augment(batch) if augment is not None else batch
 
-    status('starting')
+    if template is not None:  # compile before the first episode, on zeros of a training batch's shapes
+        status('compiling')
+        ds = FitFrames(template, camera_keys, fit) if fit else template
+        one = collate_fn([ds[0]] * args.batch_size)
+        warm_up(prepared({k: torch.zeros_like(v) if torch.is_tensor(v) else v for k, v in one.items()}))
+        logger.info('live: compiled, waiting for the first episode')
     dl = None
     while True:
         fresh = arrived()
         for d in fresh:
             # An exported shard holds its one episode; done.json may name another dataset's (live_episode), to replay one.
             index = json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0)
+            if restat is not None and not episodes:
+                status('normalizing')
+                restat(d, index, live / 'stats.json')
+                logger.info(f'live: normalization from {d.name}')
             base, frames = correction_set([index], repo_id=f'live/{d.name}', root=d)
             columns = base.hf_dataset.with_format('numpy')
             held = (
@@ -1378,9 +1431,9 @@ def live_rounds(
                 quota.add(human, args.passes)
             episodes.append(dict(name=d.name, frames=len(base), human=len(human), at_step=state['step']))
             logger.info(f'live: {d.name}, {len(human)} human frames of {len(base)}, {quota.owed} draws owed')
-        if fresh or dl is None:
+        if parts and (fresh or dl is None):
             dl = loader()
-        if args.live_nonstop and not quota.owed and state['since'] < args.save_freq:
+        if args.live_nonstop and parts and not quota.owed and state['since'] < args.save_freq:
             quota.revisit()  # a fresh model trains on, a pass over everything at a time, a model every --save_freq
         if not quota.owed and not state['since']:
             status('waiting')
