@@ -266,20 +266,32 @@ class Sender:
 
     def use(self, session):
         """Watch SESSION's exports (run_teleop.sh --session SESSION) from now on; earlier ones are not sent."""
-        shards = AI / 'recorder' / 'data' / 'datasets' / f'{session}_measured_lead6_inpainted.shards'
-        self.old = {d.name for d in shards.glob('*/') if (d / 'done.json').exists()}
-        self.session, self.shards, self.sent = session, shards, []
+        datasets = AI / 'recorder' / 'data' / 'datasets'
+        self.shards = datasets / f'{session}_measured_lead6_inpainted.shards'
+        self.rollout_shards = datasets / f'{session}_rollouts_measured_lead6_inpainted.shards'
+        self.session, self.sent = session, []
+        self.old = self._finished()
+
+    def name(self, kind, episode):
+        """The trainer's name for a demo or rollout: unique across sessions, the session (its prompt) first."""
+        return f'{self.session}_{episode}' if kind == 'demo' else f'{self.session}_{episode.replace("_", "_rollout_")}'
 
     def _finished(self):
-        return {d.name for d in self.shards.glob('*/') if (d / 'done.json').exists()}
+        """(kind, shard) of every finished export: demos whole, rollouts with their corrected frames marked."""
+        return {
+            (kind, d)
+            for kind, root in (('demo', self.shards), ('rollout', self.rollout_shards))
+            for d in root.glob('*/')
+            if (d / 'done.json').exists()
+        }
 
     def _send(self):
         while True:
-            shards, session = self.shards, self.session
-            done = {s.removeprefix(f'{session}_') for s in self.sent if s.startswith(f'{session}_')}
-            for name in sorted(self._finished() - self.old - done):
-                sent = f'{session}_{name}'  # unique on the trainer across sessions
-                src, dst = shards / name, f'{self.trainer.host}:{self.trainer.live}/episodes/{sent}/'
+            for kind, src in sorted(self._finished() - self.old, key=lambda x: str(x[1])):
+                sent = self.name(kind, src.name)
+                if sent in self.sent:
+                    continue
+                dst = f'{self.trainer.host}:{self.trainer.live}/episodes/{sent}/'
                 rsync = ['rsync', '-a', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
                 try:
                     subprocess.run([*rsync, '--exclude', 'done.json', f'{src}/', dst], check=True, capture_output=True)
@@ -381,7 +393,7 @@ class App:
         tables = tk.Frame(root, bg='white')
         tables.pack(fill='both', expand=True, padx=12, pady=6)
         self.episodes = self.table(
-            tables, 'Episodes', ('#', 'time', 'result', 'length', 'training'), (50, 80, 90, 60, 90)
+            tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (40, 70, 60, 75, 50, 150)
         )
         self.models = self.table(
             tables, 'Models', ('#', 'episodes', 'loss', 'trunk step', 'status'), (40, 90, 80, 90, 110)
@@ -444,16 +456,17 @@ class App:
         # numbers the next episode 000 (it rescans its folder at every start) and the exporter starts afresh.
         session = AI / 'recorder' / 'data' / self.session.get()
         stamp = time.strftime('%Y%m%d_%H%M%S')
-        for folder in (session, self.sender.shards):
+        for folder in (session, session / 'rollouts', self.sender.shards, self.sender.rollout_shards):
             moved = list(folder.glob('episode_*'))
             if moved:
                 aside = folder / f'before_{stamp}'
                 aside.mkdir(exist_ok=True)
                 for d in moved:
                     d.rename(aside / d.name)
-        if (session / 'discarded.log').exists():
-            (session / f'before_{stamp}').mkdir(exist_ok=True)
-            (session / 'discarded.log').rename(session / f'before_{stamp}' / 'discarded.log')
+        for folder in (session, session / 'rollouts'):
+            if (folder / 'discarded.log').exists():
+                (folder / f'before_{stamp}').mkdir(exist_ok=True)
+                (folder / 'discarded.log').rename(folder / f'before_{stamp}' / 'discarded.log')
         self.sender.use(self.session.get())
         # The window: no plots, no model picked or served.
         (session / RESET).write_text(f'{time.time():.0f}\n')
@@ -610,31 +623,38 @@ class App:
         label.config(text=f'{key}: {text}')
 
     def episode_rows(self):
-        """The session's demos, newest first: saved ones with how far each got, and the discarded."""
+        """The session's demos and rollouts, newest first: saved ones with how far each got (a rollout's
+        corrected frames once trained), and the discarded."""
         session = AI / 'recorder' / 'data' / self.sender.session
-        trained = {e['name'] for e in (self.trainer.status or {}).get('episodes', [])}
+        trained = {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}
         rows = []
-        for d in session.glob('episode_*/'):
-            meta = d / 'metadata.yaml'
-            if not meta.exists():
-                continue  # still recording
-            sent = f'{self.sender.session}_{d.name}'
-            state = (
-                'trained'
-                if sent in trained
-                else 'sent'
-                if sent in self.sender.sent
-                else 'exported'
-                if (self.sender.shards / d.name / 'done.json').exists()
-                else 'exporting'
-            )
-            ns = re.search(r'duration:\s*nanoseconds:\s*(\d+)', meta.read_text())
-            length = f'{int(ns.group(1)) / 1e9:.0f} s' if ns else ''
-            rows.append((meta.stat().st_mtime, d.name.removeprefix('episode_'), 'saved', length, state))
-        log = session / 'discarded.log'
-        for line in log.read_text().splitlines() if log.exists() else []:
-            t, name = line.split()
-            rows.append((float(t), name.removeprefix('episode_'), 'discarded', '', ''))
+        for kind, folder, shards in (
+            ('demo', session, self.sender.shards),
+            ('rollout', session / 'rollouts', self.sender.rollout_shards),
+        ):
+            for d in folder.glob('episode_*/'):
+                meta = d / 'metadata.yaml'
+                if not meta.exists():
+                    continue  # still recording
+                sent = self.sender.name(kind, d.name)
+                if sent in trained:
+                    e = trained[sent]
+                    state = 'trained' if kind == 'demo' else f'trained ({e["human"]} corrected)'
+                else:
+                    state = (
+                        'sent'
+                        if sent in self.sender.sent
+                        else 'exported'
+                        if (shards / d.name / 'done.json').exists()
+                        else 'exporting'
+                    )
+                ns = re.search(r'duration:\s*nanoseconds:\s*(\d+)', meta.read_text())
+                length = f'{int(ns.group(1)) / 1e9:.0f} s' if ns else ''
+                rows.append((meta.stat().st_mtime, d.name.removeprefix('episode_'), kind, 'saved', length, state))
+            log = folder / 'discarded.log'
+            for line in log.read_text().splitlines() if log.exists() else []:
+                t, name = line.split()
+                rows.append((float(t), name.removeprefix('episode_'), kind, 'discarded', '', ''))
         mark = session / RESET
         since = float(mark.read_text()) if mark.exists() else 0.0
         rows = sorted((r for r in rows if r[0] > since), reverse=True)

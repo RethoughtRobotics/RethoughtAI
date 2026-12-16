@@ -145,8 +145,17 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
     )
     trigger.start()
 
+    def folder():
+        """Where the next episode goes: SESSION, or SESSION/rollouts in the live window's policy mode (a rollout,
+        exported apart and trained on its corrected frames only)."""
+        return session_dir / 'rollouts' if getattr(screen, 'mode', '') == 'policy' else session_dir
+
+    if screen is not None and hasattr(screen, 'mode'):
+        screen.numbering = lambda: _next_episode(folder())  # the screen's number follows a mode change
+
     click.echo(f'Session: {session_dir}')
     click.echo('Press record to begin. Ctrl+C to end session.\n')
+    episode = _next_episode(folder())
     if screen:
         screen.episode = episode
         screen.idle()
@@ -161,8 +170,10 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             start_evt.wait()
             start_evt.clear()
 
-            episode = _next_episode(session_dir)  # rescan: episodes may have been removed or renumbered
-            bag = EpisodeBag(session_dir / f'episode_{episode:03d}', topics, custom_data)
+            into = folder()
+            into.mkdir(exist_ok=True)
+            episode = _next_episode(into)  # rescan: episodes may have been removed or renumbered
+            bag = EpisodeBag(into / f'episode_{episode:03d}', topics, custom_data)
             started = time.monotonic()
             if screen:
                 screen.episode = episode
@@ -206,7 +217,7 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             # deciding (or a button bounce), which would otherwise start recording at once.
             trigger.idle()
             start_evt.clear()
-            episode = _next_episode(session_dir)
+            episode = _next_episode(folder())
             if screen:
                 screen.episode = episode
                 screen.idle()

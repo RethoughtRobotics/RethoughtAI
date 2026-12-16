@@ -105,8 +105,12 @@ class SessionScreen(BaxterScreen):
         self.mode = ''
         node.create_subscription(String, MODE_TOPIC, lambda m: self.show_mode(m.data), qos)
 
+    numbering = None  # the recorder's next episode number in the current mode (its folder)
+
     def show_mode(self, mode):
         self.mode = mode or ''
+        if self.numbering is not None and self._last is not None and self._last[0][0] == 'Start':
+            self.episode = self.numbering()  # idle: the next episode is the mode's
         if self._last is not None:
             self._draw(*self._last)
 
@@ -230,7 +234,8 @@ class SessionScreen(BaxterScreen):
         lines, size = fit_text(d, self.session.replace('_', ' '), lambda px: font(True, px), self.SIZE[0] - 120, 110)
         for i, line in enumerate(lines):
             d.text((60, 50 + int(size * 1.1) * i), line, fill='black', font=font(True, size))
-        d.text((60, 175), f'Episode {self.episode:03d}', fill=self.GREY, font=font(True, 64))
+        kind = 'Rollout' if self.mode == 'policy' else 'Episode'
+        d.text((60, 175), f'{kind} {self.episode:03d}', fill=self.GREY, font=font(True, 64))
         for i, line in enumerate(self.model.splitlines()[:2]):  # right of the episode, within the screen
             size = 40
             while size > 20 and d.textlength(line, font=font(True, size)) > 440:
