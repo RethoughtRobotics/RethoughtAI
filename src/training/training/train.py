@@ -1379,6 +1379,7 @@ def live_rounds(
                     episodes=episodes,
                     loss=float(np.mean(losses)) if losses else None,
                     updated=time.time(),
+                    lr=optimizer.param_groups[0]['lr'],
                     **extra,
                 )
             )
@@ -1482,8 +1483,17 @@ def live_rounds(
             # Numbered by the episodes it learned (model 3: episodes 1 to 3); nonstop, by the models before it.
             n = state['models'] + 1 if args.live_nonstop else len(episodes)
             status('decaying', decay_steps=length)
+            decayed = [0]
+
+            def decay_step():
+                out = train_step(prepared(next(batches)))
+                decayed[0] += 1
+                if decayed[0] % 10 == 0:  # the window plots the lr falling
+                    status('decaying', decay_steps=length)
+                return out
+
             DecayBranch(policy, optimizer, length, args.decay_shape).run(
-                lambda: train_step(prepared(next(batches))), lambda: save(state['step'], live / 'models' / str(n), None)
+                decay_step, lambda: save(state['step'], live / 'models' / str(n), None)
             )
             (live / 'models' / str(n) / 'info.json').write_text(
                 json.dumps(

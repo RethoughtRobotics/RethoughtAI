@@ -199,7 +199,7 @@ class Trainer:
         self.live = f'{self.run_dir}/live'
         self.starting = None  # the job log's last line until the trainer writes its status
         self.status, self.models, self.gpu, self.error = None, [], '', None
-        self.history = []  # (time, step, loss, owed)
+        self.history = []  # (time, step, loss, owed, lr, phase)
         threading.Thread(target=self._poll, daemon=True).start()
 
     def _poll(self):
@@ -220,8 +220,8 @@ class Trainer:
                 self.models = [json.loads(line) for line in models.replace('}{', '}\n{').splitlines() if line.strip()]
                 self.gpu, self.error = gpu.strip(), None
                 s = self.status
-                if not self.history or self.history[-1][1] != s['step']:
-                    self.history.append((s['updated'], s['step'], s['loss'], s['owed']))
+                if not self.history or self.history[-1][0] != s['updated']:  # a decay moves no trunk step
+                    self.history.append((s['updated'], s['step'], s['loss'], s['owed'], s.get('lr'), s['phase']))
             except Exception as e:  # a lost connection shows in the window; the next poll retries
                 self.error = str(e).splitlines()[-1] if str(e) else type(e).__name__
             time.sleep(3)
@@ -661,7 +661,7 @@ class App:
         self.root.after(200, self.refresh)
 
     def redraw(self):
-        tr, (loss, owed, human) = self.trainer, self.axes
+        tr, (loss, lr, human) = self.trainer, self.axes
         for ax in self.axes:
             ax.clear()
             for side in ('top', 'right'):
@@ -675,11 +675,15 @@ class App:
             loss.plot(m['trunk_step'], m['loss'] or 0, 'o', color='black', ms=4)
         loss.set_title('training loss (dashed: episode in, dot: model out)', fontsize=10)
         loss.set_xlabel('step')
-        if tr.history:
-            t0 = tr.history[0][0]
-            owed.plot([(x[0] - t0) / 60 for x in tr.history], [x[3] for x in tr.history], color='black', lw=0.8)
-        owed.set_title('draws owed (how far the trainer is behind)', fontsize=10)
-        owed.set_xlabel('minutes')
+        h = [x for x in tr.history if x[4] is not None]
+        if h:
+            t0 = h[0][0]
+            lr.plot([(x[0] - t0) / 60 for x in h], [x[4] for x in h], color='black', lw=0.8, drawstyle='steps-post')
+            for x in h:
+                if x[5] == 'decaying':
+                    lr.axvline((x[0] - t0) / 60, color='#8c959f', lw=0.6)
+        lr.set_title('learning rate (dips: a decay making a model)', fontsize=10)
+        lr.set_xlabel('minutes')
         eps = (tr.status or {}).get('episodes', [])
         human.bar(range(1, len(eps) + 1), [e['human'] for e in eps], color='black', width=0.6)
         human.set_title('human frames per episode trained', fontsize=10)
