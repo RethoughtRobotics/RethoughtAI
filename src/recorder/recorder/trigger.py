@@ -89,9 +89,11 @@ class RecorderTriggerNode:
         def sub(topic, fn):
             self._node.create_subscription(IOState, topic, self._press(fn, state_field), 10)
 
-        sub(trig['record'], self._toggle)
-        sub(trig['success'], success_evt.set)
-        sub(trig['discard'], discard_evt.set)
+        # Optional: Baxter's buttons may be left to others (the live window's model selector), the thumbstick
+        # running the session alone.
+        for key, fn in (('record', self._toggle), ('success', success_evt.set), ('discard', discard_evt.set)):
+            if trig.get(key):
+                sub(trig[key], fn)
 
         # Optional home button (a std_msgs/Empty, e.g. libsurvive_ros2 /vive/{hand}/b_button): it
         # sends the arm home and stops recording, as it stops a policy rollout (inference.runtime).

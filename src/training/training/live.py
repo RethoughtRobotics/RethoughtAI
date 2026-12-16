@@ -37,10 +37,13 @@ CAMERAS = {
 }
 RATES = {'joint states': '/robot/joint_states', **CAMERAS}
 NAVIGATOR = '/robot/navigators/left_navigator/state'  # free: the right one's OK homes the arms (run_teleop.sh)
-LIGHT = 'left_inner_light'
+LIGHT = 'left_outer_light'  # the inner one is the recorder's recording light
 ENGAGED = '/policy/both/engaged'  # the runtime driving the arms: no model is swapped then
 PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
 MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws what the selector says
+MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
+RECORDING_LIGHT = 'left_inner_light'  # the recorder's: on exactly while it records (recorder.trigger)
+ENGAGE = '/policy/both/engage'
 THUMB = 300  # px wide
 FONT = ('DejaVu Sans', 11)
 BIG = ('DejaVu Sans', 13, 'bold')
@@ -139,6 +142,7 @@ class Robot:
         self.events = []  # ('wheel', count) | ('ok',) | ('back',), taken by the window
         self.engaged = False
         self._pressed, self._last_press = [False, False, False], 0.0
+        self.recording = False
         self.labels = []  # (wall time, label)
         self.frames = {}  # topic -> JPEG bytes
         self.stamps = {t: [] for t in RATES.values()}
@@ -152,18 +156,37 @@ class Robot:
         node.create_subscription(Bool, ENGAGED, lambda m: setattr(self, 'engaged', m.data), 1)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.model_pub = node.create_publisher(String, MODEL_TOPIC, latched)
+        self.mode_pub = node.create_publisher(String, MODE_TOPIC, latched)
+        node.create_subscription(DigitalOutputCommand, '/robot/digital_io/command', self._io, 10)
+        from std_srvs.srv import SetBool
+
+        self.SetBool = SetBool
+        self.engage_client = node.create_client(SetBool, ENGAGE)
         self.io = node.create_publisher(DigitalOutputCommand, '/robot/digital_io/command', 10)
         threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
 
     def _navigator(self, msg):
         if not self.events or self.events[-1] != ('wheel', msg.wheel):
             self.events.append(('wheel', msg.wheel))
-        for i, name in ((0, 'ok'), (1, 'back')):
+        for i, name in ((0, 'ok'), (1, 'back'), (2, 'show')):
             down = bool(msg.buttons[i])
             if down and not self._pressed[i] and time.time() - self._last_press > PRESS_GAP:
                 self.events.append((name,))
                 self._last_press = time.time()
             self._pressed[i] = down
+
+    def _io(self, msg):
+        if msg.name == RECORDING_LIGHT and bool(msg.value) != self.recording:
+            self.recording = bool(msg.value)
+            self.events.append(('recording', self.recording))
+
+    def engage(self, on):
+        """Engage or release the policy runtime, as scripts/start and scripts/stop do."""
+        if self.engage_client.service_is_ready():
+            self.engage_client.call_async(self.SetBool.Request(data=bool(on)))
+
+    def show_mode(self, mode):
+        self.mode_pub.publish(self.String(data=mode))
 
     def show_model(self, text):
         """Two lines on Baxter's head screen, drawn by the recorder's or runtime's screen (recorder.screen)."""
@@ -289,6 +312,7 @@ class App:
         self.trainer = Trainer(cfg)
         self.sender = Sender(cfg, self.trainer)
         self.selector, self.loading, self.note = Selector(), None, ''
+        self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
         self._light, self._screen = None, None
 
         root = self.root = tk.Tk()
@@ -447,6 +471,18 @@ class App:
             event = r.events.pop(0)
             if event[0] == 'wheel':
                 sel.turn(event[1], n)
+            elif event[0] == 'show':
+                self.mode = 'hand' if self.mode == 'policy' else 'policy'
+                if self.mode == 'hand' and r.engaged:
+                    r.engage(False)
+                r.show_mode(self.mode)
+            elif event[0] == 'recording':  # the stick started or stopped an episode (the recorder's light)
+                if not event[1]:
+                    r.engage(False)
+                elif self.mode == 'policy' and sel.serving and not self.loading:
+                    r.engage(True)
+                elif self.mode == 'policy':
+                    self.note = 'no model served: press OK first'
             elif self.loading or r.engaged:
                 self.note = 'busy loading' if self.loading else 'the policy is driving: stop it first'
             else:
@@ -468,6 +504,15 @@ class App:
         if text != self._screen:
             r.show_model(text)
             self._screen = text
+
+    def served_config(self):
+        """The serve config without the runtime's own stick episodes: the recorder owns the stick and the episodes,
+        and the window engages the policy when one starts in policy mode."""
+        cfg = yaml.safe_load((AI / self.cfg['serve_config']).read_text())
+        cfg['inference'].pop('episodes', None)
+        path = self.run / 'serve.yaml'
+        path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+        return path
 
     def serve(self, m):
         """Serve live model M on the trainer's machine; this machine's runtime gets a copy of its config files."""
@@ -509,7 +554,7 @@ class App:
                         'bash',
                         '-c',
                         f'exec scripts/run_inference --server --model {local} --serve-model {remote} '
-                        f'--config {self.cfg["serve_config"]}',
+                        f'--config {self.served_config()}',
                     ],
                     cwd=AI,
                     env={**os.environ, 'RAI_SERVER_SETTINGS': 'server.live.yaml'},

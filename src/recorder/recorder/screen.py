@@ -5,6 +5,7 @@ import numpy as np
 
 ASSETS = Path(__file__).resolve().parents[3] / 'assets'
 TOPIC = '/robot/xdisplay'
+MODE_TOPIC = '/live/mode'  # 'policy' while the live window's policy mode is on (a blue border and banner), latched
 MODEL_TOPIC = '/live/model'  # training/live.py's model selector, two lines (picked, served), latched; drawn top right
 FONTS = Path('/usr/share/fonts/truetype/liberation')
 
@@ -83,6 +84,7 @@ class SessionScreen(BaxterScreen):
     SIZE = (1024, 600)  # Baxter's display
     GREEN = (46, 158, 68)
     GREY = (100, 100, 100)
+    BLUE = (9, 105, 218)
     LINE = (70, 70, 70)
 
     def __init__(self, node, session=None):
@@ -97,6 +99,13 @@ class SessionScreen(BaxterScreen):
 
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         node.create_subscription(String, MODEL_TOPIC, lambda m: self.show_model(m.data), qos)
+        self.mode = ''
+        node.create_subscription(String, MODE_TOPIC, lambda m: self.show_mode(m.data), qos)
+
+    def show_mode(self, mode):
+        self.mode = mode or ''
+        if self._last is not None:
+            self._draw(*self._last)
 
     def show_model(self, text):
         self.model = text or ''
@@ -169,7 +178,11 @@ class SessionScreen(BaxterScreen):
                 font=label,
                 anchor='mm',
             )
-        if self.footer:
+        if self.mode == 'policy':  # unmistakable from across the room: the model drives when an episode starts
+            d.rectangle((0, 0, self.SIZE[0] - 1, self.SIZE[1] - 1), outline=self.BLUE, width=14)
+            d.rectangle((0, 545, self.SIZE[0], self.SIZE[1]), fill=self.BLUE)
+            d.text((self.SIZE[0] / 2, 572), 'POLICY MODE', fill='white', font=font(True, 40), anchor='mm')
+        elif self.footer:
             lines, size = fit_text(d, self.footer, lambda px: font(False, px), self.SIZE[0] - 120, 44, largest=36)
             d.text((60, 552), lines[0], fill=self.GREY, font=font(False, size))
         self._publish(cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR))
