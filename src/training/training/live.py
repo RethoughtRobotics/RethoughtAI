@@ -607,8 +607,8 @@ class App:
         if self.trainer.status and time.time() - self.trainer.status.get('updated', 0) < 60:
             if not messagebox.askyesno(
                 'Start trainer',
-                f'{self.trainer.run} is training now. Start a new trainer (an untrained model) anyway? '
-                'The running one is not stopped: it shares the GPU until stopped.',
+                f'{self.trainer.run} is training now. Stop it and start a new trainer (an untrained model)? '
+                'Its models are kept.',
             ):
                 return
         run = f'live_{self.sender.session.lower()}_{datetime.now():%Y%m%d_%H%M}'
@@ -637,6 +637,19 @@ class App:
         self.note = f'starting trainer {run}'
 
         def start():
+            # One trainer at a time: any live trainer of ours on that machine stops first (two halve each other's
+            # speed). The bracket keeps the pattern from matching this command's own shell.
+            subprocess.run(
+                [
+                    'ssh',
+                    '-o',
+                    'BatchMode=yes',
+                    self.trainer.host,
+                    'pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5',
+                ],
+                capture_output=True,
+                timeout=60,
+            )
             with open(log, 'wb') as out:
                 done = subprocess.run(command, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             if done.returncode:
