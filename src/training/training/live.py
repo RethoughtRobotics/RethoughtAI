@@ -268,7 +268,7 @@ class Sender:
         """Watch SESSION's exports (run_teleop.sh --session SESSION) from now on; earlier ones are not sent."""
         shards = AI / 'recorder' / 'data' / 'datasets' / f'{session}_measured_lead6_inpainted.shards'
         self.old = {d.name for d in shards.glob('*/') if (d / 'done.json').exists()}
-        self.session, self.shards = session, shards
+        self.session, self.shards, self.sent = session, shards, []
 
     def _finished(self):
         return {d.name for d in self.shards.glob('*/') if (d / 'done.json').exists()}
@@ -429,6 +429,9 @@ class App:
         """The trainer starts over (train.py live: untrained weights, no episodes, same normalization), compiled."""
         from tkinter import messagebox
 
+        if self.robot.recording:
+            messagebox.showinfo('Reset model', 'An episode is recording: stop it (and save or discard) first.')
+            return
         if not messagebox.askyesno(
             'Reset model',
             'Start the model over from untrained weights? Episodes and models '
@@ -437,10 +440,23 @@ class App:
             return
         tr = self.trainer
         subprocess.Popen(['ssh', '-o', 'BatchMode=yes', tr.host, f'touch {tr.live}/reset'])
-        self.sender.use(self.session.get())  # episodes already exported stay unsent
-        # The window starts over too: the episodes table from now (the session's bags stay on disk), no plots, no
-        # model picked or served.
-        (AI / 'recorder' / 'data' / self.sender.session / RESET).write_text(f'{time.time():.0f}\n')
+        # The session starts over too: its bags and exports move to before_<time> folders (kept), so the recorder
+        # numbers the next episode 000 (it rescans its folder at every start) and the exporter starts afresh.
+        session = AI / 'recorder' / 'data' / self.session.get()
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        for folder in (session, self.sender.shards):
+            moved = list(folder.glob('episode_*'))
+            if moved:
+                aside = folder / f'before_{stamp}'
+                aside.mkdir(exist_ok=True)
+                for d in moved:
+                    d.rename(aside / d.name)
+        if (session / 'discarded.log').exists():
+            (session / f'before_{stamp}').mkdir(exist_ok=True)
+            (session / 'discarded.log').rename(session / f'before_{stamp}' / 'discarded.log')
+        self.sender.use(self.session.get())
+        # The window: no plots, no model picked or served.
+        (session / RESET).write_text(f'{time.time():.0f}\n')
         tr.history.clear()
         tr.models, tr.status = [], None
         self.robot.engage(False)
