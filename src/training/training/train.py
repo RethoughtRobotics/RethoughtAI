@@ -216,22 +216,50 @@ class CorrectionFrames(torch.utils.data.Dataset):
         return len(self.dataset)
 
     def __getitem__(self, idx: int) -> dict:
-        from torch.nn import functional as F
-
         raw = self.dataset[idx]
         sample = {k: v for k, v in raw.items() if k not in self.drop}
         if self.human_steps:
             human = torch.as_tensor(intervention_mask(raw['intervention']))
             sample['action_is_pad'] = raw['action_is_pad'].bool() | ~human
         for k, (h, w) in self.image_shapes.items():
-            x = sample[k]
-            if tuple(x.shape[-2:]) == (h, w):
-                continue
-            flat = x.reshape(-1, *x.shape[-3:]).float()
-            flat = F.interpolate(flat, size=(h, w), mode='bilinear', antialias=True, align_corners=False)
-            if x.dtype == torch.uint8:
-                flat = flat.round().clamp(0, 255).to(torch.uint8)
-            sample[k] = flat.reshape(*x.shape[:-2], h, w)
+            sample[k] = resize_frames(sample[k], h, w)
+        return sample
+
+
+def resize_frames(x: torch.Tensor, h: int, w: int) -> torch.Tensor:
+    """Frames (..., c, H, W) resized to (h, w) the way the policy's ResizeWithPad resizes (bilinear, antialiased),
+    keeping uint8 frames uint8."""
+    from torch.nn import functional as F
+
+    if tuple(x.shape[-2:]) == (h, w):
+        return x
+    flat = x.reshape(-1, *x.shape[-3:]).float()
+    flat = F.interpolate(flat, size=(h, w), mode='bilinear', antialias=True, align_corners=False)
+    if x.dtype == torch.uint8:
+        flat = flat.round().clamp(0, 255).to(torch.uint8)
+    return flat.reshape(*x.shape[:-2], h, w)
+
+
+class FitFrames(torch.utils.data.Dataset):
+    """Each camera scaled in the DataLoader workers to fit `size` with its aspect ratio kept: the resize half of
+    the policy's ResizeWithPad, whose own resize then leaves the frames unchanged and only pads them.
+
+    Augmentation and the copy to the GPU then handle only the pixels the encoder sees, not the cameras' full
+    frames. The frames differ from the policy's own resize only by uint8 rounding (at most half a grey level)."""
+
+    def __init__(self, dataset, cameras: list[str], size: tuple[int, int]):
+        self.dataset, self.cameras, self.size = dataset, list(cameras), tuple(size)
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, idx: int) -> dict:
+        sample = self.dataset[idx]
+        th, tw = self.size
+        for k in self.cameras:
+            h, w = sample[k].shape[-2:]
+            scale = min(th / h, tw / w)
+            sample[k] = resize_frames(sample[k], max(1, round(h * scale)), max(1, round(w * scale)))
         return sample
 
 
@@ -685,6 +713,9 @@ def train(args):
             train_set = torch.utils.data.ConcatDataset([demo_frames, corr_frames])
     else:
         train_set = train_dataset
+    if getattr(policy_cfg, 'image_resize_pad', False) and policy_cfg.image_resize_shape:
+        train_set = FitFrames(train_set, train_dataset.meta.camera_keys, policy_cfg.image_resize_shape)
+        logger.info(f'Frames fitted to {policy_cfg.image_resize_shape} in the DataLoader workers')
     augment = None
     if args.augment == 'abc':
         augment = ABCAugment(list(train_dataset.meta.camera_keys), geometric=args.augment_geometric)
