@@ -148,7 +148,7 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
     def folder():
         """Where the next episode goes: SESSION, or SESSION/rollouts in the live window's policy mode (a rollout,
         exported apart and trained on its corrected frames only)."""
-        return session_dir / 'rollouts' if getattr(screen, 'mode', '') == 'policy' else session_dir
+        return session_dir / 'rollouts' if getattr(screen, 'mode', '').startswith('policy') else session_dir
 
     if screen is not None and hasattr(screen, 'mode'):
         screen.numbering = lambda: _next_episode(folder())  # the screen's number follows a mode change

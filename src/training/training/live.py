@@ -327,6 +327,7 @@ class App:
         self.selector, self.loading, self.note = Selector(), None, ''
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
         self.pending = False  # a rollout started while no model was served: engage once the load finishes
+        self._mode_shown = None
         self.load_started, self.load_seconds = 0.0, 25.0  # the bar's estimate: the last load's duration
         self._light, self._screen = None, None
 
@@ -477,6 +478,7 @@ class App:
         self.robot.engage(False)
         self.selector, self.note, self.mode = Selector(), '', 'hand'
         self.robot.show_mode('hand')  # the head screen too: hand mode, no model
+        self._mode_shown = 'hand'
         self.robot.show_model('No model yet')
         self._screen = 'No model yet'
 
@@ -517,7 +519,6 @@ class App:
                 self.mode = 'hand' if self.mode == 'policy' else 'policy'
                 if self.mode == 'hand' and r.engaged:
                     r.engage(False)
-                r.show_mode(self.mode)
             elif event[0] == 'recording':  # the stick started or stopped an episode (the recorder's light)
                 if not event[1]:
                     self.pending = False
@@ -554,6 +555,14 @@ class App:
             else:
                 served = f'serving {sel.serving or "none"}'
             text = f'Model {picked} / {n}  {"latest" if picked == n else "older"}\n{self.note or served}'
+        shown = self.mode
+        if self.mode == 'policy' and self.loading:
+            shown = 'policy loading'
+        elif self.mode == 'policy' and sel.serving and not r.engaged and not r.recording:
+            shown = 'policy ready'
+        if shown != self._mode_shown:
+            r.show_mode(shown)
+            self._mode_shown = shown
         if text != self._screen:
             r.show_model(text)
             self._screen = text

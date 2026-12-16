@@ -6,7 +6,9 @@ import numpy as np
 
 ASSETS = Path(__file__).resolve().parents[3] / 'assets'
 TOPIC = '/robot/xdisplay'
-MODE_TOPIC = '/live/mode'  # 'policy' while the live window's policy mode is on (a blue border and banner), latched
+# The live window's mode, latched: 'hand', or in policy mode 'policy loading' (a yellow border and banner),
+# 'policy ready' (green: a model is served, the stick starts a rollout) or 'policy' (blue: running, or no model).
+MODE_TOPIC = '/live/mode'
 MODEL_TOPIC = '/live/model'  # training/live.py's model selector, two lines (picked, served), latched; drawn top right
 FONTS = Path('/usr/share/fonts/truetype/liberation')
 
@@ -86,6 +88,7 @@ class SessionScreen(BaxterScreen):
     GREEN = (46, 158, 68)
     GREY = (100, 100, 100)
     BLUE = (9, 105, 218)
+    YELLOW = (240, 190, 0)
     LINE = (70, 70, 70)
 
     def __init__(self, node, session=None):
@@ -234,7 +237,7 @@ class SessionScreen(BaxterScreen):
         lines, size = fit_text(d, self.session.replace('_', ' '), lambda px: font(True, px), self.SIZE[0] - 120, 110)
         for i, line in enumerate(lines):
             d.text((60, 50 + int(size * 1.1) * i), line, fill='black', font=font(True, size))
-        kind = 'Rollout' if self.mode == 'policy' else 'Episode'
+        kind = 'Rollout' if self.mode.startswith('policy') else 'Episode'
         d.text((60, 175), f'{kind} {self.episode:03d}', fill=self.GREY, font=font(True, 64))
         for i, line in enumerate(self.model.splitlines()[:2]):  # right of the episode, within the screen
             size = 40
@@ -262,10 +265,14 @@ class SessionScreen(BaxterScreen):
                 font=label,
                 anchor='mm',
             )
-        if self.mode == 'policy':  # unmistakable from across the room: the model drives when an episode starts
-            d.rectangle((0, 0, self.SIZE[0] - 1, self.SIZE[1] - 1), outline=self.BLUE, width=14)
-            d.rectangle((0, 545, self.SIZE[0], self.SIZE[1]), fill=self.BLUE)
-            d.text((self.SIZE[0] / 2, 572), 'POLICY MODE', fill='white', font=font(True, 40), anchor='mm')
+        if self.mode.startswith('policy'):  # unmistakable from across the room: the model drives a rollout
+            color, banner, ink = {
+                'policy loading': (self.YELLOW, 'LOADING MODEL', 'black'),
+                'policy ready': (self.GREEN, 'POLICY READY: STICK UP TO START', 'white'),
+            }.get(self.mode, (self.BLUE, 'POLICY MODE', 'white'))
+            d.rectangle((0, 0, self.SIZE[0] - 1, self.SIZE[1] - 1), outline=color, width=14)
+            d.rectangle((0, 545, self.SIZE[0], self.SIZE[1]), fill=color)
+            d.text((self.SIZE[0] / 2, 572), banner, fill=ink, font=font(True, 40), anchor='mm')
         elif self.footer:
             lines, size = fit_text(d, self.footer, lambda px: font(False, px), self.SIZE[0] - 120, 44, largest=36)
             d.text((60, 552), lines[0], fill=self.GREY, font=font(False, size))
