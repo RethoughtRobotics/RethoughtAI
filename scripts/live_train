@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Live correction rounds: record rollouts, serve the model, train a round per saved correction.
+# Usage: scripts/live_train training/live/crate.yaml
+set -eo pipefail
+cd "$(dirname "$0")/.."
+source /opt/ros/kilted/setup.bash
+source ../baxter_sdk/install/setup.bash
+exec .venv/bin/python -m training.live "${1:?Usage: scripts/live_train training/live/<task>.yaml}"
