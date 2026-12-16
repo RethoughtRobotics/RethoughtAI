@@ -5,6 +5,7 @@ import numpy as np
 
 ASSETS = Path(__file__).resolve().parents[3] / 'assets'
 TOPIC = '/robot/xdisplay'
+MODEL_TOPIC = '/live/model'  # training/live.py's model selector, two lines (picked, served), latched; drawn top right
 FONTS = Path('/usr/share/fonts/truetype/liberation')
 
 
@@ -90,6 +91,17 @@ class SessionScreen(BaxterScreen):
         self._info = []
         self.footer = ''  # e.g. the running recording's label, along the bottom
         self._last = None  # the last screen's (buttons, selected, info), redrawn when the footer changes
+        self.model = ''
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+        from std_msgs.msg import String
+
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        node.create_subscription(String, MODEL_TOPIC, lambda m: self.show_model(m.data), qos)
+
+    def show_model(self, text):
+        self.model = text or ''
+        if self._last is not None:
+            self._draw(*self._last)
 
     def show_footer(self, text):
         self.footer = text or ''
@@ -138,6 +150,11 @@ class SessionScreen(BaxterScreen):
         for i, line in enumerate(lines):
             d.text((60, 50 + int(size * 1.1) * i), line, fill='black', font=font(True, size))
         d.text((60, 175), f'Episode {self.episode:03d}', fill=self.GREY, font=font(True, 64))
+        for i, line in enumerate(self.model.splitlines()[:2]):  # right of the episode, within the screen
+            size = 40
+            while size > 20 and d.textlength(line, font=font(True, size)) > 440:
+                size -= 2
+            d.text((964, 180 + 50 * i), line, fill='black' if i == 0 else self.GREY, font=font(True, size), anchor='ra')
         for i, line in enumerate(info):
             d.text((64, 270 + 60 * i), line, fill='black', font=font(True, 40))
         label = font(False, 44)

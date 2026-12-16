@@ -25,7 +25,7 @@ from tkinter import ttk
 import yaml
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
-from PIL import Image, ImageDraw, ImageFont, ImageTk
+from PIL import Image, ImageTk
 
 AI = Path(__file__).resolve().parents[3]  # the rethought_ai checkout
 SDK = AI.parent / 'baxter_sdk'
@@ -40,6 +40,7 @@ NAVIGATOR = '/robot/navigators/left_navigator/state'  # free: the right one's OK
 LIGHT = 'left_inner_light'
 ENGAGED = '/policy/both/engaged'  # the runtime driving the arms: no model is swapped then
 PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
+MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws what the selector says
 THUMB = 300  # px wide
 FONT = ('DejaVu Sans', 11)
 BIG = ('DejaVu Sans', 13, 'bold')
@@ -130,11 +131,11 @@ class Robot:
     def __init__(self):
         import rclpy
         from baxter_core_msgs.msg import DigitalOutputCommand, NavigatorState
+        from rclpy.qos import DurabilityPolicy, QoSProfile
         from sensor_msgs.msg import CompressedImage, JointState
-        from sensor_msgs.msg import Image as RosImage
         from std_msgs.msg import Bool, String
 
-        self.Command, self.RosImage = DigitalOutputCommand, RosImage
+        self.Command, self.String = DigitalOutputCommand, String
         self.events = []  # ('wheel', count) | ('ok',) | ('back',), taken by the window
         self.engaged = False
         self._pressed, self._last_press = [False, False, False], 0.0
@@ -149,7 +150,8 @@ class Robot:
         node.create_subscription(JointState, RATES['joint states'], lambda m: self._tick(RATES['joint states']), 1)
         node.create_subscription(NavigatorState, NAVIGATOR, self._navigator, 10)
         node.create_subscription(Bool, ENGAGED, lambda m: setattr(self, 'engaged', m.data), 1)
-        self.display = node.create_publisher(RosImage, '/robot/xdisplay', 1)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.model_pub = node.create_publisher(String, MODEL_TOPIC, latched)
         self.io = node.create_publisher(DigitalOutputCommand, '/robot/digital_io/command', 10)
         threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
 
@@ -163,11 +165,9 @@ class Robot:
                 self._last_press = time.time()
             self._pressed[i] = down
 
-    def show(self, image):
-        """An RGB PIL image on Baxter's head screen (1024x600)."""
-        msg = self.RosImage(height=image.height, width=image.width, encoding='rgb8', step=image.width * 3)
-        msg.data = image.tobytes()
-        self.display.publish(msg)
+    def show_model(self, text):
+        """Two lines on Baxter's head screen, drawn by the recorder's or runtime's screen (recorder.screen)."""
+        self.model_pub.publish(self.String(data=text))
 
     def light(self, on):
         self.io.publish(self.Command(name=LIGHT, value=bool(on)))
@@ -267,41 +267,6 @@ class Sender:
             time.sleep(2)
 
 
-def screen(picked, n, serving, loading, note):
-    """Baxter's head screen for the model selector: the model picked, the one served, and the controls."""
-    font = lambda size: ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', size)  # noqa: E731
-    image = Image.new('RGB', (1024, 600), 'black')
-    draw = ImageDraw.Draw(image)
-    if not n:
-        draw.text((60, 200), 'No model yet', font=font(110), fill='white')
-    else:
-        title, size = f'Model {picked} / {n}', 130
-        while draw.textlength(title, font=font(size)) > 900:  # two- and three-digit counts stay on the screen
-            size -= 6
-        draw.text((60, 50 + (130 - size) // 2), title, font=font(size), fill='white')
-        draw.text(
-            (64, 220), 'latest' if picked == n else 'older', font=font(60), fill='#2da44e' if picked == n else '#d4a72c'
-        )
-    status = f'loading model {loading}...' if loading else f'serving: {serving or "none"}'
-    draw.text((64, 330), status, font=font(60), fill='#d4a72c' if loading else 'white')
-    if note:  # wrapped to the screen: a long error would run off its edge
-        size, lines = 36, [note]
-        while size > 18:
-            words, lines = note.split(), ['']
-            for word in words:
-                wider = f'{lines[-1]} {word}'.strip()
-                if draw.textlength(wider, font=font(size)) <= 900:
-                    lines[-1] = wider
-                else:
-                    lines.append(word)
-            if len(lines) * size * 1.2 <= 90:
-                break
-            size -= 4
-        draw.multiline_text((64, 415), '\n'.join(lines), font=font(size), fill='#ff6b6b', spacing=size // 5)
-    draw.text((64, 520), 'wheel: choose    OK: load    Back: previous', font=font(34), fill='#8c959f')
-    return image
-
-
 def dot(parent, text):
     """A coloured status dot with its text."""
     frame = tk.Frame(parent, bg='white')
@@ -324,7 +289,7 @@ class App:
         self.trainer = Trainer(cfg)
         self.sender = Sender(cfg, self.trainer)
         self.selector, self.loading, self.note = Selector(), None, ''
-        self._light, self._screen = None, (None, 0.0)
+        self._light, self._screen = None, None
 
         root = self.root = tk.Tk()
         root.title(f'Live training: {cfg["name"]}')
@@ -476,10 +441,15 @@ class App:
         if on != self._light:
             r.light(on)
             self._light = on
-        state = (sel.picked(n), n, sel.serving, self.loading, self.note)
-        if state != self._screen[0] or time.time() - self._screen[1] > 5:  # redrawn now and then: others draw too
-            r.show(screen(*state))
-            self._screen = (state, time.time())
+        picked = sel.picked(n)
+        if not n:
+            text = 'No model yet'
+        else:
+            served = f'loading model {self.loading}...' if self.loading else f'serving {sel.serving or "none"}'
+            text = f'Model {picked} / {n}  {"latest" if picked == n else "older"}\n{self.note or served}'
+        if text != self._screen:
+            r.show_model(text)
+            self._screen = text
 
     def serve(self, m):
         """Serve live model M on the trainer's machine; this machine's runtime gets a copy of its config files."""
