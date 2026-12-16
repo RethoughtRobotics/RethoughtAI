@@ -34,6 +34,7 @@ from std_msgs.msg import Bool, Empty
 from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
 
 from adapter.lerobot_export import JOINTS, image_rgb
+from inference.claim import Claimed
 from inference.inpaint import soft_mask
 from inference.policy_node import image_type
 
@@ -155,7 +156,7 @@ class BimanualPolicyNode:
         node.create_subscription(JointState, cfg['joint_states'], self._on_joints, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         node.create_subscription(Bool, cfg['engaged'], self._on_engaged, latched)
-        self.chunk_pub = node.create_publisher(RobotTrajectory, cfg['chunk'], 10)
+        self.chunk_pub = Claimed(node, node.create_publisher(RobotTrajectory, cfg['chunk'], 10))  # one server at a time
         if self.n_obs_steps > 1:  # the frames before each observation, as the policy was trained on
             node.create_timer(self.dt / 2, self._sample)
         self.worker = threading.Thread(target=self._run, daemon=True, name='bimanual-policy')

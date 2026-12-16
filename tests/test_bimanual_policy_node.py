@@ -11,10 +11,11 @@ from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import RobotTrajectory
 from rclpy.qos import DurabilityPolicy
 from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import Bool, Empty
+from std_msgs.msg import Bool, Empty, String
 
 from adapter.lerobot_export import JOINTS
 from inference.bimanual_policy_node import ARMS, STALE, BimanualPolicyNode
+from inference.claim import CLAIM, CLAIM_TOPIC
 
 CFG = {
     'fps': 25,
@@ -43,7 +44,7 @@ class FakeNode:
         return callback
 
     def create_publisher(self, cls, topic, qos):
-        assert cls is RobotTrajectory and topic == CFG['chunk']
+        assert (cls, topic) in ((RobotTrajectory, CFG['chunk']), (String, CLAIM_TOPIC))
         self.publishers[topic] = []
         return SimpleNamespace(publish=lambda msg: self.publishers[topic].append(deepcopy(msg)))
 
@@ -136,9 +137,10 @@ def test_construction_subscriptions_and_only_one_pose_chunk_publisher(make):
         *(c['topic'] for c in IMAGES),
         CFG['joint_states'],
         CFG['engaged'],
+        CLAIM_TOPIC,
         *(CFG['arms'][arm][key] for arm in ARMS for key in ('tcp', 'cuff', 'home')),
     }
-    assert set(node.publishers) == {CFG['chunk']}
+    assert set(node.publishers) == {CFG['chunk'], CLAIM_TOPIC}
     assert node.qos[CFG['engaged']].durability == DurabilityPolicy.TRANSIENT_LOCAL
     assert not any('gripper' in topic for topic in (*node.subscriptions, *node.publishers))
     assert node.types[CFG['joint_states']] is JointState
@@ -609,3 +611,19 @@ def test_after_a_squeeze_the_last_chunk_continues_from_where_the_arm_is(make):
     # its motion is the last chunk's: every position shifted by one offset
     shift = known[:, :3] - unmoved[: len(known), :3]
     assert np.allclose(shift, shift[0])
+
+
+def test_only_the_newest_server_publishes_chunks(make):
+    """The semaphore: a server started later takes the robot and this one falls silent; an older claim changes nothing."""
+    server, node, _ = make()
+    msg = RobotTrajectory()
+    server.chunk_pub.publish(msg)
+    assert len(node.publishers[CFG['chunk']]) == 1
+    older = f'{float(CLAIM.split()[0]) - 5:.6f} sheep 1'
+    node.send(CLAIM_TOPIC, String(data=older))
+    server.chunk_pub.publish(msg)
+    assert len(node.publishers[CFG['chunk']]) == 2
+    newer = f'{float(CLAIM.split()[0]) + 5:.6f} lamb 2'
+    node.send(CLAIM_TOPIC, String(data=newer))
+    server.chunk_pub.publish(msg)
+    assert len(node.publishers[CFG['chunk']]) == 2

@@ -847,24 +847,3 @@ def test_a_steered_cuff_keeps_the_run_and_an_unsteered_one_releases_it():
     assert rt.engaged and not rt.correcting
     node.send('/left/steering', Bool(data=False))  # the slider reached zero-g while held: now a correction
     assert rt.correcting and not rt.engaged
-
-
-def test_two_servers_on_the_chunk_topic_never_drive_the_robot():
-    rt, node = make_runtime()
-    servers = [2]
-    node.count_publishers = lambda topic: servers[0] if topic == CFG['chunk'] else 0
-    node.get_logger = lambda: SimpleNamespace(info=node.logs.append, error=node.logs.append)
-    request(node, True)
-    node.time += SETTLE + 0.01
-    refresh(node)
-    rt._tick()
-    assert not rt.engaged
-    assert any('2 servers publish' in line for line in node.logs)
-    servers[0] = 1  # the other server stopped: counted again within a second
-    node.time += 1.01
-    refresh(node)
-    rt._tick()
-    node.time += SETTLE + 0.01
-    refresh(node)
-    rt._tick()
-    assert rt.engaged
