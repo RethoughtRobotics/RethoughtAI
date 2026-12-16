@@ -157,6 +157,39 @@ class Trainer:
             time.sleep(3)
 
 
+class Sender:
+    """Sends each demo the session's exporter finishes (a shard with done.json) to the trainer's inbox.
+
+    The shard goes over first and its done.json last, so the trainer never reads a half-sent episode. Shards
+    present when the window opens belong to earlier sessions and stay here.
+    """
+
+    def __init__(self, cfg, trainer):
+        session = cfg['session']
+        self.shards = AI / 'recorder' / 'data' / 'datasets' / f'{session}_measured_lead6_inpainted.shards'
+        self.trainer = trainer
+        self.old = self._finished()
+        self.sent, self.last, self.error = [], None, None
+        threading.Thread(target=self._send, daemon=True).start()
+
+    def _finished(self):
+        return {d.name for d in self.shards.glob('*/') if (d / 'done.json').exists()}
+
+    def _send(self):
+        while True:
+            for name in sorted(self._finished() - self.old - set(self.sent)):
+                src, dst = self.shards / name, f'{self.trainer.host}:{self.trainer.live}/episodes/{name}/'
+                rsync = ['rsync', '-a', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
+                try:
+                    subprocess.run([*rsync, '--exclude', 'done.json', f'{src}/', dst], check=True, capture_output=True)
+                    subprocess.run([*rsync, str(src / 'done.json'), dst], check=True, capture_output=True)
+                    self.sent.append(name)
+                    self.last, self.error = time.time(), None
+                except subprocess.CalledProcessError as e:  # shown in the window; the next pass retries
+                    self.error = e.stderr.decode().strip().splitlines()[-1] if e.stderr else str(e)
+            time.sleep(2)
+
+
 def dot(parent, text):
     """A coloured status dot with its text."""
     frame = tk.Frame(parent, bg='white')
@@ -177,6 +210,7 @@ class App:
         self.bags = 0
         self.robot = Robot()
         self.trainer = Trainer(cfg)
+        self.sender = Sender(cfg, self.trainer)
 
         root = self.root = tk.Tk()
         root.title(f'Live training: {cfg["name"]}')
@@ -362,6 +396,15 @@ class App:
             gpus = (g.split(',') for g in tr.gpu.splitlines())
             usage = '  '.join(f'GPU{g[0]} {g[1].strip()} {int(g[2].split()[0]) / 1024:.0f}G' for g in gpus)
             processes.append((tr.name, 'trainer', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
+        se = self.sender
+        ago = f'last {time.time() - se.last:.0f} s ago' if se.last else f'watching {se.shards.name}'
+        processes.append((
+            'robot',
+            f'demo sender to {tr.name}',
+            'error' if se.error else 'ok',
+            f'{len(se.sent)} sent',
+            se.error or ago,
+        ))
         rates = [
             (row[1], float(row[3].split()[0]))
             for row in processes
