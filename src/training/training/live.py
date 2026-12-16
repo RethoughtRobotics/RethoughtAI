@@ -444,6 +444,16 @@ class App:
         tk.Button(bar, text='Save & switch', font=FONT, relief='solid', bd=1, command=self.switch).pack(
             side='left', padx=8
         )
+        tk.Button(bar, text='Open session...', font=FONT, relief='solid', bd=1, command=self.open_sessions).pack(
+            side='left'
+        )
+        self.reviewing = None  # a session whose episodes the table shows, read only, instead of this one's
+        self.review_bar = tk.Frame(root, bg='#fff8c5')
+        self.review_label = tk.Label(self.review_bar, font=BIG, bg='#fff8c5')
+        self.review_label.pack(side='left', padx=8, pady=4)
+        tk.Button(
+            self.review_bar, text='Back', font=FONT, relief='solid', bd=1, command=lambda: self.review(None)
+        ).pack(side='left')
         self.command_label = tk.Label(bar, font=FONT, bg='white', fg='#57606a')
         self.command_label.pack(side='left', padx=16)
         self.use_session()
@@ -467,7 +477,7 @@ class App:
             image.grid(row=1, column=i, padx=6, pady=(0, 6))
             self.thumbs[topic] = image
 
-        tables = tk.Frame(root, bg='white')
+        tables = self.tables = tk.Frame(root, bg='white')
         tables.pack(fill='both', expand=True, padx=12, pady=6)
         self.episodes = self.table(
             tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (40, 70, 60, 75, 50, 150)
@@ -613,6 +623,62 @@ class App:
             save_session(self.sender.session, self.model_name, run)
 
         threading.Thread(target=start, daemon=True).start()
+
+    def open_sessions(self):
+        """Every saved session, newest first: Resume one (it becomes this session, with its model and trainer) or
+        Review it (its episodes in the table, read only; training and the robot carry on as they are)."""
+        win = tk.Toplevel(self.root, bg='white')
+        win.title('Sessions')
+        columns = ('task', 'demos', 'rollouts', 'last used', 'trainer run')
+        tree = ttk.Treeview(win, columns=columns, show='headings', height=14)
+        for c, w in zip(columns, (320, 70, 70, 150, 260), strict=True):
+            tree.heading(c, text=c)
+            tree.column(c, width=w, anchor='w')
+        for name in saved_sessions():
+            folder = AI / 'recorder' / 'data' / name
+            used = datetime.fromtimestamp((folder / SESSION).stat().st_mtime).strftime('%Y-%m-%d %H:%M')
+            tree.insert(
+                '',
+                'end',
+                iid=name,
+                values=(
+                    name.replace('_', ' '),
+                    len(list(folder.glob('episode_*/'))),
+                    len(list((folder / 'rollouts').glob('episode_*/'))),
+                    used,
+                    read_session(name).get('trainer_run', ''),
+                ),
+            )
+        tree.pack(fill='both', expand=True, padx=8, pady=8)
+        buttons = tk.Frame(win, bg='white')
+        buttons.pack(fill='x', padx=8, pady=(0, 8))
+
+        def picked(action):
+            if tree.selection():
+                name = tree.selection()[0]
+                win.destroy()
+                action(name)
+
+        def resume(name):
+            self.review(None)
+            self.session.set(name)
+            self.switch()
+
+        for text, action in (('Resume', resume), ('Review', self.review)):
+            tk.Button(buttons, text=text, font=BIG, relief='solid', bd=1, command=lambda a=action: picked(a)).pack(
+                side='left', padx=4
+            )
+        tk.Button(buttons, text='Cancel', font=BIG, relief='solid', bd=1, command=win.destroy).pack(side='right')
+        tree.bind('<Double-1>', lambda _: picked(resume))
+
+    def review(self, name):
+        """Show session NAME's episodes, read only (None: back to this session's)."""
+        self.reviewing = None if name == self.sender.session else name
+        if self.reviewing:
+            self.review_label.config(text=f'Reviewing {name.replace("_", " ")}: read only. This session carries on.')
+            self.review_bar.pack(fill='x', padx=12, before=self.tables)
+        else:
+            self.review_bar.pack_forget()
 
     def switch(self):
         """Keep this session and go to the picked one: a saved session comes back with its model; a new name starts
@@ -864,12 +930,14 @@ class App:
     def episode_rows(self):
         """The session's demos and rollouts, newest first: saved ones with how far each got (a rollout's
         corrected frames once trained), and the discarded."""
-        session = AI / 'recorder' / 'data' / self.sender.session
-        trained = {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}
+        name = self.reviewing or self.sender.session
+        session = AI / 'recorder' / 'data' / name
+        trained = {} if self.reviewing else {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}
+        datasets = AI / 'recorder' / 'data' / 'datasets'
         rows = []
         for kind, folder, shards in (
-            ('demo', session, self.sender.shards),
-            ('rollout', session / 'rollouts', self.sender.rollout_shards),
+            ('demo', session, datasets / f'{name}_measured_lead6_inpainted.shards'),
+            ('rollout', session / 'rollouts', datasets / f'{name}_rollouts_measured_lead6_inpainted.shards'),
         ):
             for d in folder.glob('episode_*/'):
                 meta = d / 'metadata.yaml'
@@ -882,7 +950,7 @@ class App:
                 else:
                     state = (
                         'sent'
-                        if sent in self.sender.sent
+                        if sent in self.sender.sent and not self.reviewing
                         else 'exported'
                         if (shards / d.name / 'done.json').exists()
                         else 'exporting'
@@ -933,9 +1001,10 @@ class App:
                     self.light('trainer', state, f'{s["phase"]}, step {s["step"]}, {s["owed"]} draws owed')
 
         rows = self.episode_rows()
-        saved = sum(row[2] == 'saved' for row in rows)
+        saved = sum(row[3] == 'saved' for row in rows)
         self.fill(self.episodes, rows)
-        self.episodes.master.config(text=f'Episodes   saved {saved}   discarded {len(rows) - saved}')
+        title = f'Episodes of {self.reviewing.replace("_", " ")}' if self.reviewing else 'Episodes'
+        self.episodes.master.config(text=f'{title}   saved {saved}   discarded {len(rows) - saved}')
         self.fill(
             self.models,
             [
