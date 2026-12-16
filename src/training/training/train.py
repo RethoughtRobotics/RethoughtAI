@@ -1480,8 +1480,12 @@ def live_rounds(
             length = max(1, round(args.decay_frac * state['since']))
             quota.decay(length)
             batches = iter(dl)
-            # Numbered by the episodes it learned (model 3: episodes 1 to 3); nonstop, by the models before it.
-            n = state['models'] + 1 if args.live_nonstop else len(episodes)
+            # Numbered by the episodes it learned (model 3: episodes 1 to 3); nonstop, model N is made again every
+            # --save_freq steps until episode N+1 arrives, each a decay of a longer-trained trunk.
+            n = len(episodes)
+            out = live / 'models' / str(n)
+            new = live / 'models' / f'.{n}.new'
+            shutil.rmtree(new, ignore_errors=True)
             status('decaying', decay_steps=length)
             decayed = [0]
 
@@ -1493,9 +1497,9 @@ def live_rounds(
                 return out
 
             DecayBranch(policy, optimizer, length, args.decay_shape).run(
-                decay_step, lambda: save(state['step'], live / 'models' / str(n), None)
+                decay_step, lambda: save(state['step'], new, None)
             )
-            (live / 'models' / str(n) / 'info.json').write_text(
+            (new / 'info.json').write_text(
                 json.dumps(
                     dict(
                         model=n,
@@ -1507,6 +1511,10 @@ def live_rounds(
                     )
                 )
             )
+            if out.exists():  # the earlier model N: the new one replaces it whole, never mixed with it
+                out.rename(live / 'models' / f'.{n}.old')
+            new.rename(out)
+            shutil.rmtree(live / 'models' / f'.{n}.old', ignore_errors=True)
             state.update(models=n, since=0)
             logger.info(f'live: model {n} (trunk step {state["step"]}, decay {length} steps)')
             continue
