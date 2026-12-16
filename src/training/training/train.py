@@ -1357,8 +1357,8 @@ def live_rounds(
     quota = QuotaSampler(quota_old, args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
     drop = getattr(policy_cfg, 'drop_n_last_frames', 0)
     fit = policy_cfg.image_resize_shape if getattr(policy_cfg, 'image_resize_pad', False) else None
-    episodes, losses, t0 = [], [], time.perf_counter()
-    state = dict(step=0, since=0, models=len([d for d in (live / 'models').iterdir() if d.name.isdigit()]))
+    episodes, losses = [], []
+    state = dict(step=0, since=0, sps=0.0, models=len([d for d in (live / 'models').iterdir() if d.name.isdigit()]))
 
     def status(phase, **extra):
         tmp = live / 'status.json.tmp'
@@ -1463,20 +1463,23 @@ def live_rounds(
             state.update(models=n, since=0)
             logger.info(f'live: model {n} (trunk step {state["step"]}, decay {length} steps)')
             continue
+        mark = (state['step'], time.perf_counter())  # the rate counts training only, not compiling or waiting
         for batch in dl:
             loss, _ = train_step(prepared(batch))
             scheduler.step()
             state['step'] += 1
+            if state['step'] % 10 == 0:
+                state['sps'] = (state['step'] - mark[0]) / (time.perf_counter() - mark[1])
+                mark = (state['step'], time.perf_counter())
             state['since'] += 1
             losses.append(loss.item())
             losses[:] = losses[-args.log_freq :]
             if state['step'] % args.log_freq == 0:
-                sps = state['step'] / (time.perf_counter() - t0)
                 logger.info(
-                    f'live: step {state["step"]}  loss={np.mean(losses):.4f}  owed={quota.owed}  {sps:.1f} steps/s'
+                    f'live: step {state["step"]}  loss={np.mean(losses):.4f}  owed={quota.owed}  {state["sps"]:.1f} steps/s'
                 )
             if state['step'] % 10 == 0:
-                status('training', steps_per_s=state['step'] / (time.perf_counter() - t0))
+                status('training', steps_per_s=state['sps'])
             if state['step'] % 50 == 0 and arrived():
                 break  # rebuild the loader with the new episode; a few prefetched batches are dropped
 
