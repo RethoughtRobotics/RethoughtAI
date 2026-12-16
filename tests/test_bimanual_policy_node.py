@@ -590,4 +590,22 @@ def test_inpaint_continues_the_last_chunk_until_a_squeeze(make):
     assert server._known(node.time) is not None
     node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
     node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
-    assert server._known(node.time) is None  # the hand moved the arm off the last chunk
+    assert server._known(node.time) is None  # the hand moved the arm off the last chunk, and no TCP says where
+
+
+def test_after_a_squeeze_the_last_chunk_continues_from_where_the_arm_is(make):
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    node.time += 0.04
+    refresh(node)
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
+    unmoved = server.last[1]
+    tcp = {'left': np.array([0.7, 0.1, 0.2]), 'right': np.array([0.6, -0.3, 0.1])}
+    known, weights = server._known(node.time, tcp)
+    per = known.shape[1] // 2
+    assert np.allclose(known[0, :3], tcp['left']) and np.allclose(known[0, per : per + 3], tcp['right'])
+    # its motion is the last chunk's: every position shifted by one offset
+    shift = known[:, :3] - unmoved[: len(known), :3]
+    assert np.allclose(shift, shift[0])

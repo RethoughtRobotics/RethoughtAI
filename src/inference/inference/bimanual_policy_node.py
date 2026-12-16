@@ -10,9 +10,11 @@ Only the worker calls/reset the model; callbacks never wait for inference.
 
 With `inpaint`, each chunk continues the last one published (inpaint.py): its steps due while it is
 computed (the last inference time, plus a step) are frozen to the last chunk and the rest of their
-overlap is pulled toward it, so a new chunk does not disagree with the one being played. A chunk observed
-after a squeeze (a steered one, which the run plays on) starts fresh: the hand moved the arm off the last
-chunk, and continuing it from there plans a swing back to where the arm no longer is.
+overlap is pulled toward it, so a new chunk does not disagree with the one being played. After a squeeze (a
+steered one, which the run plays on) the last chunk is first moved, each arm's positions by one offset, to start
+where the arm is: the hand moved the arm off it, and continuing it unmoved plans a swing back to where the arm no
+longer is, while a fresh chunk from every observation snapped the target 2 to 21 cm at each plan while the hand
+steered (MoveCrate live, episode 5).
 """
 
 import os
@@ -112,6 +114,7 @@ class BimanualPolicyNode:
         self.cuffs = {arm: False for arm in ARMS}  # squeezed and not steered (BimanualRuntime's rule)
         self._squeezed = {arm: False for arm in ARMS}
         self.squeezed_at = -np.inf  # receive time of the last squeezed cuff state, for inpaint
+        self._observed_tcp = None  # each arm's TCP position at the last observation, for inpaint after a squeeze
         self._steering = {arm: False for arm in ARMS}
         # A checkpoint with grippers (policies.bimanual_grippers) sees each gripper's measured opening and plans it;
         # its plans carry them as joint_trajectory left_gripper/right_gripper, 0 open .. 1 closed.
@@ -281,6 +284,7 @@ class BimanualPolicyNode:
             joints = {arm: self.latest['joints'][0][arm].copy() for arm in ARMS}
             gripper = {arm: self.latest[f'{arm}_gripper'][0] for arm in ARMS} if self.grippers else None
             obs = {key: self.latest[key][0].copy() for key in self.cameras}
+            self._observed_tcp = tcp_p
         state = np.asarray(self.policy.state(tcp_p, tcp_q, gripper, joints), dtype=np.float32)
         if state.shape != ((30,) if self.grippers else (28,)) or not np.isfinite(state).all():
             return None
@@ -309,7 +313,7 @@ class BimanualPolicyNode:
                 or not self._ready_locked(self._now())
             ):
                 return False
-        known = self._known(t) if self.inpaint else None
+        known = self._known(t, self._observed_tcp) if self.inpaint else None
         history = self._history(t) if self.n_obs_steps > 1 else ()
         actions = self.policy(obs, prev=known, history=history)  # RAW absolute [left p3,q4, right p3,q4]
         published = self._publish(t, actions, generation)
@@ -335,11 +339,13 @@ class BimanualPolicyNode:
                 history.append(nearest[1])
         return history
 
-    def _known(self, t):
+    def _known(self, t, tcp=None):
         """(known, weights) for a chunk observed at t: the last chunk at t, t + dt, ... while it lasts,
-        frozen over the steps due before this one can be published, None without a last chunk or after a
-        squeeze since it was observed."""
-        if self.last is None or self.squeezed_at >= self.last[0]:
+        frozen over the steps due before this one can be published; after a squeeze since it was observed, moved
+        to start at each arm's TCP (`tcp`, arm: position, at t). None without a last chunk, or after a squeeze
+        without `tcp`."""
+        squeezed = self.last is not None and self.squeezed_at >= self.last[0]
+        if self.last is None or squeezed and tcp is None:
             return None
         t0, last = self.last
         steps = (t - t0) / self.dt + np.arange(len(last))
@@ -347,6 +353,10 @@ class BimanualPolicyNode:
         if len(steps) == 0:
             return None
         known = np.stack([np.interp(steps, np.arange(len(last)), last[:, j]) for j in range(last.shape[1])], axis=1)
+        if squeezed:  # each arm's action is [position 3, quaternion 4(, gripper)]: positions move, the rest stays
+            per = known.shape[1] // len(ARMS)
+            for i, arm in enumerate(ARMS):
+                known[:, i * per : i * per + 3] += np.asarray(tcp[arm], dtype=float) - known[0, i * per : i * per + 3]
         frozen = int(np.ceil(self.latency / self.dt)) + 1
         return known, soft_mask(len(known), frozen, len(known))
 
