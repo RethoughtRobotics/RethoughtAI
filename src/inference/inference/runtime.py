@@ -445,10 +445,8 @@ class Runtime:
             self.frozen, self.settled = (self.tcp[0], self.tcp[1]), self._now()
         if self.frozen is not None:
             self._publish(*self.frozen, self.trigger)
-            # Only at a fresh TCP: while B's home move runs the teleop reports none, and a hold at the last one
-            # would drive the arm back there from home.
-            if self.path_pub is not None and self.tcp is not None and tcp_fresh:
-                self._publish_hold(self.tcp[0], self.tcp[1])
+            # No path while released: the plan input goes stale and the teleop holds the arm in Baxter's own
+            # position mode. A held path at the measured TCP fed the arm's sag back into its command, and it crept.
 
     def _policy_step(self, now):
         t = now if self.segment is None else self.segment[0] + self.dt  # this step's time
@@ -504,24 +502,6 @@ class Runtime:
             p.x, p.y, p.z = (float(x) for x in position)
             o.x, o.y, o.z, o.w = (float(x) for x in rotation.as_quat())
             path.poses.append(pose)
-        self.path_pub.publish(path)
-
-    def _publish_hold(self, position, quaternion):
-        """A path that holds the arm at one pose, for --policy-plan after release."""
-        now = self._now()
-        path = Path()
-        path.header.frame_id = 'base'
-        q = Rotation.from_quat(quaternion).as_quat()
-        for k in range(self.path_steps):
-            wp = PoseStamped()
-            wp.header.frame_id = 'base'
-            due = now + k * self.dt
-            wp.header.stamp = Time(sec=int(due), nanosec=int(round((due % 1.0) * 1e9)) % 1_000_000_000)
-            wp.pose.position.x, wp.pose.position.y, wp.pose.position.z = (float(x) for x in position)
-            wp.pose.orientation.x, wp.pose.orientation.y, wp.pose.orientation.z, wp.pose.orientation.w = (
-                float(x) for x in q
-            )
-            path.poses.append(wp)
         self.path_pub.publish(path)
 
     def _entered(self, t, merged):

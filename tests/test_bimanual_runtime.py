@@ -849,8 +849,8 @@ def test_a_steered_cuff_keeps_the_run_and_an_unsteered_one_releases_it():
     assert rt.correcting and not rt.engaged
 
 
-def test_after_home_no_hold_path_drives_the_arm_back_to_where_b_was_pressed():
-    """B's home move stops the teleop's TCP for seconds: no hold path at the old TCP meanwhile, then one at home."""
+def test_released_arms_get_no_path_so_the_teleop_holds_them_itself():
+    """A hold path at the measured TCP fed the arm's sag back into its command: released, no path at all."""
     cfg = deepcopy(CFG)
     for name in ('left', 'right'):
         cfg['arms'][name]['path'] = f'/{name}/path'
@@ -859,10 +859,8 @@ def test_after_home_no_hold_path_drives_the_arm_back_to_where_b_was_pressed():
     node.send(cfg['arms']['left']['home'], Empty())
     rt._tick()
     sent = len(node.publishers['/left/path'])
-    node.time += 2.0  # homing: no TCP
-    rt._tick()
+    for _ in range(3):
+        node.time += 1.0
+        refresh(node, positions=(0.1, 0.2))
+        rt._tick()
     assert len(node.publishers['/left/path']) == sent
-    refresh(node, positions=(0.1, 0.2))  # home reached, the TCP reported again
-    rt._tick()
-    hold = node.publishers['/left/path'][-1]
-    assert hold.poses[0].pose.position.x == pytest.approx(0.1)
