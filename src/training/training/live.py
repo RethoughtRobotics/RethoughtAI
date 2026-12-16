@@ -326,7 +326,7 @@ class App:
         self.sender = Sender(cfg, self.trainer)
         self.selector, self.loading, self.note = Selector(), None, ''
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
-        self.pending = False  # a rollout started while no model was served: engage once the load finishes
+        self._asked = 0.0  # when the window last asked the runtime to engage or release
         self._mode_shown = None
         self.load_started, self.load_seconds = 0.0, 25.0  # the bar's estimate: the last load's duration
         self._light, self._screen = None, None
@@ -520,26 +520,25 @@ class App:
                 if self.mode == 'hand' and r.engaged:
                     r.engage(False)
             elif event[0] == 'recording':  # the stick started or stopped an episode (the recorder's light)
-                if not event[1]:
-                    self.pending = False
-                    r.engage(False)
-                elif self.mode == 'policy' and sel.serving and not self.loading:
-                    r.engage(True)
-                elif self.mode == 'policy' and not n:
+                print(
+                    f'{time.strftime("%T")} recording {event[1]} (mode {self.mode}, serving {sel.serving})', flush=True
+                )
+                if event[1] and self.mode == 'policy' and not n:
                     self.note = 'no model yet: record a demo first'
-                elif self.mode == 'policy':  # nothing served: load the newest, then engage
-                    self.pending = True
-                    if not self.loading:
-                        sel.choice = None
-                        self.load(sel.ok(n))
+                elif event[1] and self.mode == 'policy' and not sel.serving and not self.loading:
+                    sel.choice = None  # nothing served: load the newest; the check below engages it once loaded
+                    self.load(sel.ok(n))
             elif self.loading or r.engaged:
                 self.note = 'busy loading' if self.loading else 'the policy is driving: stop it first'
             else:
                 self.load(sel.ok(n) if event[0] == 'ok' else sel.back(n))
-        if self.pending and r.engaged:
-            self.pending = False
-        elif self.pending and not self.loading and sel.serving and r.recording and self.mode == 'policy':
-            r.engage(True)  # every refresh until the new runtime answers and engages
+        # The model drives exactly while a rollout records in policy mode with a model loaded. Asked again each
+        # second while the runtime disagrees: a request can be lost (a runtime still starting) or overtaken.
+        want = self.mode == 'policy' and r.recording and bool(sel.serving) and not self.loading
+        if want != r.engaged and time.time() - self._asked > 1.0:
+            print(f'{time.strftime("%T")} engage {want} (engaged {r.engaged})', flush=True)
+            r.engage(want)
+            self._asked = time.time()
         blink = n > (sel.serving or 0) and not self.loading  # a model newer than the one served is ready
         on = blink and int(time.time() * 2) % 2 == 0
         if on != self._light:
@@ -636,7 +635,6 @@ class App:
             self.load_seconds = time.time() - self.load_started
         except Exception as e:  # shown on the head screen and in the window; the one served before stays
             self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
-            self.pending = False  # never the model served before in its place
             self.selector.serving, self.selector.previous = self.selector.previous, None
         finally:
             self.loading = None
