@@ -735,7 +735,10 @@ def train(args):
         logger.info(f'Frames fitted to {policy_cfg.image_resize_shape} in the DataLoader workers')
     augment = None
     if args.augment == 'abc':
-        augment = ABCAugment(list(train_dataset.meta.camera_keys), geometric=args.augment_geometric)
+        cameras = list(train_dataset.meta.camera_keys)
+        augment = ABCAugment(
+            cameras, geometric=cameras if args.augment_geometric == ['all'] else args.augment_geometric
+        )
         logger.info(
             f'Augmentation (on the GPU, per batch): ABC colour jitter on {augment.cameras}, rotation and '
             f'crop on {sorted(augment.geometric) or "none"}'
@@ -1370,7 +1373,7 @@ def parse_args():
         '--augment_geometric',
         nargs='*',
         default=[],
-        help='With --augment abc: cameras also rotated +-5 degrees and cropped to 95%% (ABC: the scene camera)',
+        help='With --augment abc: cameras also rotated +-5 degrees and cropped to 95%% (ABC: the scene camera); all: every',
     )
     p.add_argument('--weight_decay', type=float, default=None, help='AdamW weight decay (ABC-DiT: 0.01)')
     p.add_argument('--adam_betas', type=float, nargs=2, default=None, help='AdamW betas (ABC-DiT: 0.9 0.95)')

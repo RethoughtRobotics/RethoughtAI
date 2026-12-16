@@ -20,8 +20,8 @@ train:
   n_obs_steps: 1  # the current frame only
   n_action_steps: 20  # each plan runs 20 steps before the next: shorter strokes broke the sweep
   compile: true  # torch.compile
-  augment: none  # none, or abc: ABC-DiT's colour jitter on every camera
-  augment_geometric: []  # with abc: cameras also rotated and cropped, e.g. [observation.images.third_eye]
+  augment: abc  # ABC-DiT's colour jitter on every camera, on the GPU
+  augment_geometric: [all]  # every camera also rotated and cropped, whatever the dataset calls its cameras
   lr: 1.0e-4  # peak learning rate (the vision encoder trains at the recipe's fraction of it)
   schedule: wsd  # wsd: warmup, then constant, with decay branches; preset: the policy's cosine
   decay_at: [15000, 30000]  # steps where a decay branch starts; each is kept as its own model, RUN_dSTEP
