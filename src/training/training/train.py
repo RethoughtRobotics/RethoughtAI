@@ -1118,8 +1118,15 @@ def train(args):
                 return_uint8=True,
             )
             trained_on['tasks'] = sorted(set(trained_on['tasks']) | set(base.meta.tasks.index))
-            return base, CupToContainerDataset(
-                base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
+            # A rollout's own columns (intervention: which frames a person corrected, read before this) dropped,
+            # so it shares a batch with demos.
+            extra = set(base.meta.features) - set(base_train.meta.features)
+            return base, CorrectionFrames(
+                CupToContainerDataset(
+                    base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
+                ),
+                {},
+                extra,
             )
 
         def warm_up(batch):

@@ -19,4 +19,4 @@ corrections_dir: /media/andnetdeboer/writable/sessions/datasets/MoveCrateCorrect
 
 # The live trainer (train.py --live_dir) on the GPU machine named in server.yaml's training block
 trainer_on: lab
-trainer_run: live_pepsi4
+trainer_run: live_pepsi5
