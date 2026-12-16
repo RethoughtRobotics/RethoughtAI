@@ -43,7 +43,7 @@ PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
 RESET = 'live_reset'  # in the session's folder: the time of the window's last Reset model; older episodes are hidden
 MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws what the selector says
 MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
-RECORDING_LIGHT = 'left_inner_light'  # the recorder's: on exactly while it records (recorder.trigger)
+RECORDING = '/recorder/recording'  # recorder.trigger.RECORDING_TOPIC: latched, True while an episode records
 ENGAGE = '/policy/both/engage'
 LIVE_CHUNK = '/live/chunk'  # the served model's plans (recorded with the rollouts: configs/baxter.yaml)
 HOME = '/vive/right/b_button'  # B: the policy lets go of the robot until the next rollout starts (the model stays)
@@ -163,7 +163,7 @@ class Robot:
         from std_msgs.msg import Empty
 
         node.create_subscription(Empty, HOME, lambda _: self.events.append(('home',)), 10)
-        node.create_subscription(DigitalOutputCommand, '/robot/digital_io/command', self._io, 10)
+        node.create_subscription(Bool, RECORDING, self._recorded, latched)
         from std_srvs.srv import SetBool
 
         self.SetBool = SetBool
@@ -181,9 +181,9 @@ class Robot:
                 self._last_press = time.time()
             self._pressed[i] = down
 
-    def _io(self, msg):
-        if msg.name == RECORDING_LIGHT and bool(msg.value) != self.recording:
-            self.recording = bool(msg.value)
+    def _recorded(self, msg):
+        if bool(msg.data) != self.recording:
+            self.recording = bool(msg.data)
             self.events.append(('recording', self.recording))
 
     def engage(self, on):
