@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1133,18 +1134,22 @@ def train(args):
                 raise RuntimeError('warm-up changed the weights')
 
         def restat(root, index, path):
-            """Normalize by the first episode: compiled once, the policy takes the new stats outside the graph."""
+            """Normalize by the first episode (ROOT, INDEX), its stats written to PATH, or by the stats already in PATH
+            (ROOT None): compiled once, the policy takes the new stats outside the graph."""
             nonlocal preprocessor, postprocessor
-            new = compute_stats(
-                f'live/{root.name}',
-                root,
-                path,
-                args.video_backend,
-                chunk_size,
-                action_offsets[0],
-                [index],
-                args.actions,
-            )
+            if root is None:
+                new = json.loads(Path(path).read_text())
+            else:
+                new = compute_stats(
+                    f'live/{root.name}',
+                    root,
+                    path,
+                    args.video_backend,
+                    chunk_size,
+                    action_offsets[0],
+                    [index],
+                    args.actions,
+                )
             if state_dims is not None:
                 new = select_state_stats(new, state_dims)
             if args.vision_encoder and VISION_RECIPES[args.vision_encoder].pretraining_stats:
@@ -1409,13 +1414,42 @@ def live_rounds(
         one = (collate_fn or torch.utils.data.default_collate)([ds[0]] * args.batch_size)
         warm_up(prepared({k: torch.zeros_like(v) if torch.is_tensor(v) else v for k, v in one.items()}))
         logger.info('live: compiled, waiting for the first episode')
+    normalized = False
+    if restat is not None and args.live_stats:  # a session restarted: the normalization its first episode set
+        shutil.copy(args.live_stats, live / 'stats.json')
+        restat(None, None, live / 'stats.json')
+        normalized = True
+        logger.info(f'live: normalization from {args.live_stats}')
+    # A reset (LIVE/reset, the window's Reset) starts over in this process, compiled: the untrained weights, a fresh
+    # optimizer and schedule, no episodes; the normalization stays.
+    untrained = {k: v.detach().clone() for k, v in policy.state_dict().items()}
+    schedule0, lrs0 = scheduler.state_dict(), [g['lr'] for g in optimizer.param_groups]
     dl = None
     while True:
+        if template is not None and (live / 'reset').exists():  # fresh models only: a continued one keeps its data
+            stamp = time.strftime('%Y%m%d_%H%M%S')
+            for name in ('episodes', 'models'):
+                (live / name).rename(live / f'{name}_before_{stamp}')
+                (live / name).mkdir()
+            policy.load_state_dict(untrained)
+            optimizer.state.clear()
+            for group, lr in zip(optimizer.param_groups, lrs0, strict=True):
+                group['lr'] = lr
+            scheduler.load_state_dict(schedule0)
+            parts.clear()
+            episodes.clear()
+            losses.clear()
+            quota = QuotaSampler([], args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
+            state.update(step=0, since=0, models=0)
+            dl = None
+            (live / 'reset').unlink()
+            logger.info(f'live: reset; earlier episodes and models kept as *_before_{stamp}')
         fresh = arrived()
         for d in fresh:
             # An exported shard holds its one episode; done.json may name another dataset's (live_episode), to replay one.
             index = json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0)
-            if restat is not None and not episodes:
+            if restat is not None and not normalized:
+                normalized = True
                 status('normalizing')
                 restat(d, index, live / 'stats.json')
                 logger.info(f'live: normalization from {d.name}')
@@ -1445,7 +1479,8 @@ def live_rounds(
             length = max(1, round(args.decay_frac * state['since']))
             quota.decay(length)
             batches = iter(dl)
-            n = state['models'] + 1
+            # Numbered by the episodes it learned (model 3: episodes 1 to 3); nonstop, by the models before it.
+            n = state['models'] + 1 if args.live_nonstop else len(episodes)
             status('decaying', decay_steps=length)
             DecayBranch(policy, optimizer, length, args.decay_shape).run(
                 lambda: train_step(prepared(next(batches))), lambda: save(state['step'], live / 'models' / str(n), None)
@@ -1589,6 +1624,11 @@ def parse_args():
         choices=sorted(VISION_RECIPES),
         default=None,
         help="Multi-Task DiT vision recipe from vision_encoders.VISION_RECIPES (default: the config's, clip)",
+    )
+    p.add_argument(
+        '--live_stats',
+        default=None,
+        help="--live_dir, fresh: normalize by this stats.json (an earlier session's LIVE/stats.json), not the first episode",
     )
     p.add_argument(
         '--live_nonstop',

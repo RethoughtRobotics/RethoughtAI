@@ -304,7 +304,11 @@ class App:
         top = tk.Frame(root, bg='white')
         top.pack(fill='x', padx=12, pady=(12, 6))
         tk.Label(top, text=cfg['task'], font=('DejaVu Sans', 16, 'bold'), bg='white').pack(side='left')
-        for text, command, color in (('■  Stop', self.stop, '#cf222e'), ('●  Start session', self.start, '#1a7f37')):
+        for text, command, color in (
+            ('■  Stop', self.stop, '#cf222e'),
+            ('●  Start session', self.start, '#1a7f37'),
+            ('Reset model', self.reset, '#57606a'),
+        ):
             tk.Button(
                 top,
                 text=text,
@@ -395,6 +399,20 @@ class App:
             self.recorder.start(f'exec {SDK}/scripts/record_teleop.sh', env={'BAG_PATH': str(bag)})
         if self.serving and not self.policy.running and not self.others_serving():
             self.policy.start(f'exec scripts/run_inference --model {self.serving} --config {self.cfg["serve_config"]}')
+
+    def reset(self):
+        """The trainer starts over (train.py live: untrained weights, no episodes, same normalization), compiled."""
+        from tkinter import messagebox
+
+        if not messagebox.askyesno(
+            'Reset model',
+            'Start the model over from untrained weights? Episodes and models '
+            'so far are set aside on the trainer, not deleted.',
+        ):
+            return
+        tr = self.trainer
+        subprocess.Popen(['ssh', '-o', 'BatchMode=yes', tr.host, f'touch {tr.live}/reset'])
+        self.sender.use(self.session.get())  # episodes already exported stay unsent
 
     def use_session(self):
         name = self.session.get().strip().replace(' ', '_')
