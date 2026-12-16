@@ -588,8 +588,18 @@ class App:
         local.mkdir(parents=True, exist_ok=True)
         log.parent.mkdir(parents=True, exist_ok=True)
         try:
+            # A snapshot of hard links, made at once: the trainer replaces model M every --save_freq steps, which
+            # must not pull its files from under a server still loading them.
+            snap = f'{tr.live}/served/{m}_{time.strftime("%H%M%S")}'
             remote = subprocess.run(
-                ['ssh', '-o', 'BatchMode=yes', tr.host, f'ls -d {tr.live}/models/{m}/checkpoints/*/pretrained_model'],
+                [
+                    'ssh',
+                    '-o',
+                    'BatchMode=yes',
+                    tr.host,
+                    f'set -e; src=$(ls -d {tr.live}/models/{m}/checkpoints/*/pretrained_model | tail -1); '
+                    f'mkdir -p {snap}; cp -al "$src" {snap}/; echo {snap}/pretrained_model',
+                ],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -609,7 +619,13 @@ class App:
                 record = json.dumps({'datasets': ['live'], 'tasks': tasks})
                 (local / 'trained_on.json').write_text(record)
                 subprocess.run(
-                    ['ssh', '-o', 'BatchMode=yes', tr.host, f'cat > {remote}/trained_on.json'],
+                    [
+                        'ssh',
+                        '-o',
+                        'BatchMode=yes',
+                        tr.host,
+                        f'rm -f {remote}/trained_on.json; cat > {remote}/trained_on.json',
+                    ],
                     input=record.encode(),
                     check=True,
                     capture_output=True,
