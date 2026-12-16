@@ -30,7 +30,7 @@ PY
 load_settings() {
     REPO=$(setting repo) MODELS=$(setting models) GPU=$(setting gpu) DOCKER=$(setting docker)
     TUNNEL=$(setting tunnel_port) ROUTER=$(setting router_port) TOLERANCE=$(setting clock_tolerance)
-    SETUP=$(setting setup) HF=$(setting hf_home)
+    SETUP=$(setting setup) HF=$(setting hf_home) UV=$(setting uv)
 }
 IMAGE=rai-serve
 RELAY_SESSION=rai_relay
@@ -121,7 +121,12 @@ up() {
     tunnel
     remote "mkdir -p $REPO/configs $MODELS"
     CLEAN=1 push src "$REPO/src"
-    is_docker && docker_prepare  # after the source, which the image is built from
+    if is_docker; then
+        docker_prepare  # after the source, which the image is built from
+    else  # the environment this checkout locks (lerobot fork included); quick when it is already in sync
+        push . "$REPO" pyproject.toml uv.lock
+        remote "cd $REPO && ${UV:-uv} sync --frozen -q"
+    fi
     if [[ -d "$model" ]]; then
         remote_model=$MODELS/$(basename "$(dirname "$model")")/$(basename "$model")
         remote "mkdir -p $remote_model"
