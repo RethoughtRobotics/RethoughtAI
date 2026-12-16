@@ -1116,6 +1116,7 @@ def train(args):
                 video_backend=args.video_backend,
                 return_uint8=True,
             )
+            trained_on['tasks'] = sorted(set(trained_on['tasks']) | set(base.meta.tasks.index))
             return base, CupToContainerDataset(
                 base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
             )
@@ -1150,6 +1151,7 @@ def train(args):
                 new.update({k: v for k, v in stats_json.items() if k.startswith('observation.images.')})
             stats_json.clear()
             stats_json.update(new)  # in place: the episode datasets and every save read this dict
+            trained_on.update(datasets=['live'], tasks=[])  # the training set gave shapes only, not data or prompts
             preprocessor, postprocessor = make_pre_post_processors(
                 policy_cfg=policy_cfg, dataset_stats=_json_stats_to_tensors(stats_json, device)
             )

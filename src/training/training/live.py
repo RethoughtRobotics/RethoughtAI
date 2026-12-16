@@ -471,6 +471,20 @@ class App:
                 capture_output=True,
                 timeout=60,
             )
+            # The prompts it learned: its episodes' sessions (SESSION_episode_NNN, the prompt with underscores).
+            # The trainer's own record can name the dataset it took its shapes from instead.
+            info = next((x for x in tr.models if x['model'] == m), {})
+            tasks = sorted({e.rsplit('_episode_', 1)[0].replace('_', ' ') for e in info.get('episodes', [])})
+            if tasks:
+                record = json.dumps({'datasets': ['live'], 'tasks': tasks})
+                (local / 'trained_on.json').write_text(record)
+                subprocess.run(
+                    ['ssh', '-o', 'BatchMode=yes', tr.host, f'cat > {remote}/trained_on.json'],
+                    input=record.encode(),
+                    check=True,
+                    capture_output=True,
+                    timeout=30,
+                )
             with open(log, 'ab') as out:
                 done = subprocess.run(
                     [
