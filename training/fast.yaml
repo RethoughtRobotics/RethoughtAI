@@ -13,7 +13,7 @@ hub_owner: andnetdeboer  # the model goes public to HUB_OWNER/RUN, its checkpoin
 
 train:
   policy_type: multi_task_dit
-  actions: raw  # raw: state and actions as stored (bimanual); tcp_relative: the cup tasks
+  actions: relative6d  # adapter.pose6d: 6-D rotations, chunks relative to the current pose; raw: as stored
   vision_encoder: dinov3  # a whole vision recipe (encoder family, its lr, image pad and pretraining stats)
   vision_model: facebook/dinov3-vits16plus-pretrain-lvd1689m  # ViT-S+/16: ViT-S's speed, a little more capacity
   image_size: 160  # cameras padded to 160 x 160

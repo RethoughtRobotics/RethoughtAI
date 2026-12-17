@@ -44,6 +44,8 @@ from lerobot.policies.vita.configuration_vita import VitaConfig
 from lerobot.utils.collate import lerobot_collate_fn
 from lerobot.utils.random_utils import set_seed
 
+from adapter.pose6d import RELATIVE
+
 from .augment import ABCAugment
 from .ckpt_sync import CheckpointSync
 from .compute_stats import compute_stats
@@ -424,6 +426,7 @@ def save_ckpt(
     actions: str = 'tcp_relative',
     trained_on: dict | None = None,
     training: dict | None = None,
+    state_names: list[str] | None = None,
 ) -> Path:
     ckpt_dir = output_dir / 'checkpoints' / f'{step:06d}'
     model_dir = ckpt_dir / 'pretrained_model'
@@ -456,8 +459,9 @@ def save_ckpt(
             json.dump({'of': 17, 'dims': state_dims}, f)
     if actions != 'tcp_relative':
         # What the policy reads and outputs: inference must not apply the TCP-relative transform to it.
+        # With the state names it was trained on: inference reads the pose layout from them (adapter.pose6d).
         with open(model_dir / 'actions.json', 'w') as f:
-            json.dump({'actions': actions}, f)
+            json.dump({'actions': actions, **({'state_names': list(state_names)} if state_names else {})}, f)
 
     if trained_on is not None:
         # The datasets and their task prompts: a language-conditioned policy only knows these exact strings.
@@ -626,8 +630,8 @@ def train(args):
             args.actions,
         )
     state_dims = parse_state_dims(args.state_dims)
-    if args.actions == 'raw' and state_dims is not None:
-        raise SystemExit("--state_dims index the 17-D TCP-relative state; --actions raw keeps the dataset's state")
+    if args.actions != 'tcp_relative' and state_dims is not None:
+        raise SystemExit('--state_dims index the 17-D TCP-relative state; other --actions keep their own state')
     if args.init_from:
         actions_file = Path(args.init_from) / 'actions.json'
         trained = json.loads(actions_file.read_text())['actions'] if actions_file.exists() else 'tcp_relative'
@@ -1082,6 +1086,7 @@ def train(args):
             args.actions,
             trained_on,
             training_record(step, time.perf_counter() - t_start, device),
+            train_dataset.meta.features['observation.state'].get('names'),
         )
         if sync is not None:
             sync.push(ckpt)
@@ -1887,8 +1892,9 @@ def parse_args():
     p.add_argument(
         '--actions',
         choices=ACTIONS,
-        default='tcp_relative',
-        help="tcp_relative: one arm's 15-D state and 8-D absolute TCP goals, as a 17-D state and 7-D "
+        default=RELATIVE,
+        help=f'{RELATIVE}: adapter.pose6d, 6-D rotations and chunks relative to the current pose (every dataset from '
+        "now on, any arms); tcp_relative: one arm's 15-D state and 8-D absolute TCP goals, as a 17-D state and 7-D "
         'TCP-relative actions (CupToContainer); raw: state and actions as the dataset stores them',
     )
     p.add_argument(

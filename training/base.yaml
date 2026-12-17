@@ -12,7 +12,7 @@ hub_owner: andnetdeboer  # the model goes public to HUB_OWNER/RUN, its checkpoin
 
 train:
   policy_type: multi_task_dit
-  actions: raw  # raw: state and actions as stored (bimanual); tcp_relative: the cup tasks
+  actions: relative6d  # adapter.pose6d: 6-D rotations, chunks relative to the current pose; raw: as stored
   vision_encoder: clip  # clip or dinov3: a whole vision recipe (encoder, its lr, image pad and stats)
   augment: none  # none, or abc: ABC-DiT's colour jitter on every camera
   augment_geometric: []  # with abc: cameras also rotated and cropped, e.g. [observation.images.third_eye]

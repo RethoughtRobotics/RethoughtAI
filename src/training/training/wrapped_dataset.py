@@ -5,6 +5,8 @@ Wraps a LeRobotDataset and, with `actions="tcp_relative"` (the one-arm CupToCont
   - transforms observation.state from 15-D to 17-D
   - transforms action from (K, 8) absolute to (K, 7) TCP-relative
   - optionally keeps only some of the 17 state dimensions (state ablations)
+With `actions="relative6d"` (adapter.pose6d, any arms): each pose's rotation as 6-D, each action chunk relative to the
+current pose in its own frame; the dataset's layout is read from its state names, quaternion datasets converted.
 With `actions="raw"` the state and actions pass through as the dataset stores them, whatever their size
 (a bimanual dataset's 28-D state and 14-D joint actions, say). Either way it:
   - exposes a patched meta.features with the shapes the policy sees
@@ -16,9 +18,11 @@ import copy
 
 import torch
 
+from adapter.pose6d import RELATIVE, Layout, model_rows
+
 from .transforms import state_history_to_17d_torch, tcp_relative_torch
 
-ACTIONS = ('tcp_relative', 'raw')  # the representations the wrapper and compute_stats know
+ACTIONS = (RELATIVE, 'tcp_relative', 'raw')  # the representations the wrapper and compute_stats know
 
 
 def split_episodes(total_episodes: int, val_episodes=(), first_n=None) -> tuple[list[int], list[int]]:
@@ -73,6 +77,11 @@ def _patch_features(
     features = {k: v for k, v in copy.deepcopy(original_features).items() if k not in drop_keys}
     if actions == 'raw':
         return features
+    if actions == RELATIVE:
+        layout = Layout.of(features['observation.state']['names']).current()
+        features['observation.state'].update(shape=[len(layout.state_names())], names=layout.state_names())
+        features['action'].update(shape=[len(layout.action_names())], names=layout.action_names())
+        return features
     # observation.state: 15 to 17 (or the kept subset of the 17)
     if 'observation.state' in features:
         features['observation.state']['shape'] = [len(state_dims) if state_dims is not None else 17]
@@ -120,6 +129,9 @@ class CupToContainerDataset(torch.utils.data.Dataset):
             raise ValueError("state_dims index the 17-D TCP-relative state; raw actions keep the dataset's state")
         self._dataset = base_dataset
         self._actions = actions
+        self._layout = (
+            Layout.of(base_dataset.meta.features['observation.state']['names']) if actions == RELATIVE else None
+        )
         self._state_idx = None if state_dims is None else torch.as_tensor(state_dims, dtype=torch.long)
         all_cameras = list(base_dataset.meta.camera_keys)
         if cameras is not None:
@@ -138,6 +150,11 @@ class CupToContainerDataset(torch.utils.data.Dataset):
         for k in self._drop:
             sample.pop(k, None)
         if self._actions == 'raw':
+            return sample
+        if self._actions == RELATIVE:
+            state, chunk = model_rows(self._layout, sample['observation.state'].numpy(), sample['action'].numpy())
+            sample['observation.state'] = torch.as_tensor(state, dtype=torch.float32)
+            sample['action'] = torch.as_tensor(chunk, dtype=torch.float32)
             return sample
 
         state_raw = sample['observation.state']  # (15,), or (S, 15) with observation history
