@@ -98,6 +98,10 @@ def spin(name, setup, on_exit=None):
 
 
 MODEL_TOPIC = '/policy/model'
+# A checkpoint path on the server's machine: the server builds it beside the one it serves and swaps it in between
+# two plans, with no restart (training/live.py sends each new live model here). Refused, with a log line, unless it
+# plans the same way (Swap.compatible): the runtime and the robot's chain stay as they are.
+LOAD_TOPIC = '/policy/load'
 
 
 def served_name(model, revision=None):
@@ -277,18 +281,23 @@ def serve(
             f'{policy.START_RADIUS * 100:.0f} cm of there'
         )
     else:
-        policy = LeRobotPolicy(
-            model,
-            device,
-            task,
-            settings.get('rtc'),
-            revision,
-            settings.get('overrides'),
-            adapter=adapter,
-            alpha=alpha,
-            explore=explore,
-        )
-        policy._zero_gripper = no_gripper
+
+        def build(path, revision=revision):
+            built = LeRobotPolicy(
+                path,
+                device,
+                task,
+                settings.get('rtc'),
+                revision,
+                settings.get('overrides'),
+                adapter=adapter,
+                alpha=alpha,
+                explore=explore,
+            )
+            built._zero_gripper = no_gripper
+            return built
+
+        policy = build(model)
     check_merge(settings['merge'], policy.chunk_size, settings.get('every', 1))
     click.echo(
         f'Serving {model} ({policy.type}, chunks of {policy.chunk_size})'
@@ -315,6 +324,16 @@ def serve(
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         names.append(node.create_publisher(String, MODEL_TOPIC, latched))
         names[0].publish(String(data=served_name(model, revision)))
+        if not episode:
+            from inference.swap import Swap
+
+            Swap(
+                node,
+                LOAD_TOPIC,
+                lambda path: build(path, None),
+                servers,
+                lambda path: names[0].publish(String(data=served_name(path))),
+            )
         if policy.bimanual:
             from inference.bimanual_policy_node import BimanualPolicyNode
 
