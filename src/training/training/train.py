@@ -1474,7 +1474,12 @@ def live_rounds(
             else:
                 (back / name).rename(live / name)
         policy.load_state_dict(saved['policy'])
+        # A param group's saved options replace this optimizer's, implementation flags (fused, foreach) included;
+        # those stay as this run built them, so a model saved by an older run still gets this run's kernels.
+        kernels = [{k: g[k] for k in ('fused', 'foreach') if k in g} for g in optimizer.param_groups]
         optimizer.load_state_dict(saved['optimizer'])
+        for group, flags in zip(optimizer.param_groups, kernels, strict=True):
+            group.update(flags)
         scheduler.load_state_dict(saved['scheduler'])
         episodes[:], losses[:] = saved['episodes'], saved['losses']
         for e in episodes:  # the same order, so the sampler's frame indices mean the same frames
