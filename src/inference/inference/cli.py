@@ -41,7 +41,7 @@ def policy_settings(cfg, model_cfg, label_lead=None):
         kind = f'{kind}_bimanual'
     elif cfg.get('arm') == 'both':
         raise ValueError(
-            'arm: both requires a bimanual checkpoint (28-D state / 14-D actions, or 30-D / 16-D with grippers)'
+            'arm: both requires a two-arm checkpoint (relative6d, or a quaternion layout: policies.bimanual_quaternion_sizes)'
         )
     if layout == 'absolute' and f'{kind}_absolute' in cfg.get('policies', {}):
         kind = f'{kind}_absolute'

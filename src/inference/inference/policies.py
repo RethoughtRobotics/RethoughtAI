@@ -265,21 +265,31 @@ def action_layout(config):
         return 'relative'
     if layout == (15, 8):
         return 'absolute'
-    if layout in ((28, 14), (30, 16)):  # (30, 16): each arm's gripper opening too (bimanual_grippers)
+    if layout in bimanual_quaternion_sizes():
         return 'bimanual_absolute'
-    raise ValueError(f'state/action dims {layout}, expected (17, 7), (n<17, 7), (15, 8), (28, 14) or (30, 16)')
+    raise ValueError(
+        f'state/action dims {layout}, expected (17, 7), (n<17, 7), (15, 8), a two-arm quaternion layout '
+        f'{sorted(bimanual_quaternion_sizes())} or a relative6d checkpoint'
+    )
+
+
+def bimanual_quaternion_sizes():
+    """{(state, action) size: grippers} of the two-arm quaternion checkpoints (adapter.pose6d.message_layout)."""
+    from adapter.pose6d import message_layout
+
+    return {(message_layout(g).state_size, message_layout(g).action_size): g for g in (False, True)}
 
 
 def bimanual_grippers(config):
     """True for a two-arm checkpoint with grippers: state [pose 7, gripper, joints 7] and action [goal 7, gripper] per
-    arm, the gripper 0 open .. 1 closed (adapt lerobot --gripper); False for the pose-only (28, 14) layout."""
+    arm, the gripper 0 open .. 1 closed (adapt lerobot --gripper); False for the pose-only layout."""
     poses = pose_layout(config)
     if poses is not None:
         return poses.gripper
-    return (
-        config['input_features']['observation.state']['shape'][0],
-        config['output_features']['action']['shape'][0],
-    ) == (30, 16)
+    return bimanual_quaternion_sizes().get(
+        (config['input_features']['observation.state']['shape'][0], config['output_features']['action']['shape'][0]),
+        False,
+    )
 
 
 def state_dims(path, config):
@@ -478,13 +488,18 @@ class LeRobotPolicy:
         self.quaternion_reference = None
         stats = (self.normalizer.stats or {}).get('observation.state', {}) if self.normalizer is not None else {}
         if self.bimanual and self.poses is None and stats.get('mean') is not None:
+            from adapter.pose6d import message_layout
+
             mean = torch.as_tensor(stats['mean']).detach().cpu().double().numpy()
-            right = 18 if self.grippers else 17  # where the right arm's quaternion starts in the state
-            self.quaternion_reference = {'left': mean[3:7], 'right': mean[right : right + 4]}
+            stored = message_layout(self.grippers)
+            self.quaternion_reference = {
+                arm: mean[stored.state_pose(i)][3:] for i, arm in enumerate(stored.arms)
+            }  # each arm's quaternion, after its position
         self.torch, self.device, self.task, self.rtc = torch, torch.device(device), task, rtc
         self.type, self.chunk_size = cfg.type, chunk_length(vars(cfg))
         self.n_obs_steps = cfg.n_obs_steps if cfg.type in OBS_HISTORY else 1
         self.features = list(cfg.input_features)
+        self.state_size = cfg.input_features['observation.state'].shape[0]  # what state() must return: the model's
         self.image_shapes = {
             k: tuple(f.shape[1:]) for k, f in cfg.input_features.items() if k.startswith('observation.images.')
         }
@@ -626,7 +641,10 @@ class LeRobotPolicy:
         if poses is not None:  # absolute quaternion poses, as every server and runtime takes plans
             actions = quaternion_rows(poses, absolute(poses, actions, current))
         if self._zero_gripper and getattr(self, 'grippers', False):
-            actions[:, [7, 15]] = 0.0  # each arm's gripper, after its pose
+            from adapter.pose6d import message_layout
+
+            sent = message_layout(True)  # the actions as returned: absolute quaternion poses
+            actions[:, [sent.action_gripper(i) for i in range(len(sent.arms))]] = 0.0
         elif self._zero_gripper and not getattr(self, 'bimanual', False) and actions.shape[-1] > 6:
             actions[:, 6] = 0.0  # one arm: the trigger (a two-arm pose-only action's column 6 is the left qw)
         if self.absolute and not getattr(self, 'bimanual', False):

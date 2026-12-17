@@ -268,8 +268,8 @@ class SessionScreen(BaxterScreen):
         if self.mode.startswith('policy'):  # unmistakable from across the room: the model drives a rollout
             color, banner, ink = {
                 'policy loading': (self.YELLOW, 'LOADING MODEL', 'black'),
-                'policy ready': (self.GREEN, 'POLICY READY: STICK UP TO START', 'white'),
-            }.get(self.mode, (self.BLUE, 'POLICY MODE', 'white'))
+                'policy ready': (self.GREEN, 'READY', 'white'),
+            }.get(self.mode, (self.BLUE, 'POLICY', 'white'))
             d.rectangle((0, 0, self.SIZE[0] - 1, self.SIZE[1] - 1), outline=color, width=14)
             d.rectangle((0, 545, self.SIZE[0], self.SIZE[1]), fill=color)
             d.text((self.SIZE[0] / 2, 572), banner, fill=ink, font=font(True, 40), anchor='mm')

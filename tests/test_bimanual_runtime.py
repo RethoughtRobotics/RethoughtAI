@@ -16,6 +16,8 @@ from std_srvs.srv import SetBool
 from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
 
 from inference.bimanual_runtime import BimanualRuntime
+from inference.claim import CLAIM, CLAIM_TOPIC
+from inference.claim import stamp as claim_stamp
 from inference.runtime import SETTLE, TCP_STALE, Runtime
 
 CFG = {
@@ -105,6 +107,7 @@ def joy(value, frame='controller'):
 def make_runtime(cfg=None, merge=None, grippers=False):
     node = FakeNode()
     rt = BimanualRuntime(node, deepcopy(cfg or CFG), merge=merge, grippers=grippers)
+    node.subscriptions[CLAIM_TOPIC](SimpleNamespace(data=CLAIM))  # one policy server holds the robot
     refresh(node)
     rt._tick()
     return rt, node
@@ -123,7 +126,7 @@ def engage(rt, node, service=True):
 
 
 def chunk(t0, offsets=(0.0, 0.2, 0.4, 0.8), shift=0.0):
-    msg = RobotTrajectory()
+    msg = claim_stamp(RobotTrajectory())  # sent by the server holding the robot
     msg.joint_trajectory.header.stamp = stamp(t0)
     msg.multi_dof_joint_trajectory.header.stamp = stamp(t0)
     msg.multi_dof_joint_trajectory.joint_names = ['left_tcp', 'right_tcp']
@@ -167,6 +170,7 @@ def test_only_shared_ros_controls_and_no_gripper_publishers():
     assert set(node.subscriptions) == {
         '/joy',
         CFG['chunk'],
+        CLAIM_TOPIC,
         *(arm[key] for arm in CFG['arms'].values() for key in ('tcp', 'home', 'cuff')),
     }
     assert set(node.publisher_types.values()) == {PoseStamped, Bool}

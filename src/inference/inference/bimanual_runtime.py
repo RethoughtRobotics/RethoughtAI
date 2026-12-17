@@ -22,6 +22,7 @@ from sensor_msgs.msg import Joy
 from std_msgs.msg import Bool, Empty, Float32
 from std_srvs.srv import SetBool
 
+from .claim import Owner
 from .runtime import SETTLE, TCP_STALE, Chunk, Runtime
 from .stall_push import StallPush
 
@@ -186,6 +187,7 @@ class BimanualRuntime:
         if deadman.get('alive'):
             node.create_subscription(PoseStamped, deadman['alive'], lambda msg: setattr(self, 'alive', self._now()), 10)
         node.create_subscription(RobotTrajectory, cfg['chunk'], self._on_chunk, 10)
+        self.source = Owner(node)  # one source of chunks: the newest policy server (claim.py)
         node.create_service(SetBool, cfg['engage'], self._on_engage)
         node.create_timer(1.0 / float(cfg['publish_rate']), self._tick)
         self._announce()
@@ -331,6 +333,8 @@ class BimanualRuntime:
                 self.on_start()
 
     def _on_chunk(self, msg):
+        if not self.source.accepts(msg):
+            return
         now = self._now()
         if any(arm.start is not None for arm in self.arms.values()):
             return

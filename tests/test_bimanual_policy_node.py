@@ -274,8 +274,8 @@ def test_absolute_two_transform_chunks_normalized_and_matching_headers(make):
     assert len(policy.calls) == 1 and policy.resets == 1
     msg = node.publishers[CFG['chunk']][0]
     joint, multi = msg.joint_trajectory, msg.multi_dof_joint_trajectory
-    assert joint.header == multi.header
-    assert joint.header.frame_id == 'base' and joint.header.stamp.sec == 10
+    assert joint.header.stamp == multi.header.stamp and multi.header.frame_id == 'base' and joint.header.stamp.sec == 10
+    assert joint.header.frame_id == CLAIM  # the sender: the runtime plays only the newest claim's chunks
     assert not joint.points and not joint.joint_names
     assert list(multi.joint_names) == ['left_tcp', 'right_tcp']
     for k, point in enumerate(multi.points):
@@ -734,3 +734,27 @@ def test_after_a_squeeze_the_plan_turns_to_start_at_the_wrist_as_the_hand_left_i
     planned = Rotation.from_quat(last[0, 3:7]).inv() * Rotation.from_quat(last[-1, 3:7])
     moved = Rotation.from_quat(known[0, 3:7]).inv() * Rotation.from_quat(known[-1, 3:7])
     assert (planned.inv() * moved).magnitude() < 1e-6 or len(known) == 1
+
+
+def test_a_runtime_plays_only_chunks_from_the_newest_claim():
+    """One source of chunks however many servers run: an old server without a claim, or an older claim, is ignored."""
+    import types
+
+    from inference.claim import Owner, stamp
+
+    def chunk(sender):
+        return types.SimpleNamespace(
+            joint_trajectory=types.SimpleNamespace(header=types.SimpleNamespace(frame_id=sender))
+        )
+
+    node = types.SimpleNamespace(
+        create_subscription=lambda *a, **k: None, get_logger=lambda: types.SimpleNamespace(warning=lambda text: None)
+    )
+    owner = Owner(node)
+    assert not owner.accepts(chunk(CLAIM))  # no claim seen yet
+    owner.claims |= {'1.0 sheep 7', CLAIM}
+    assert owner.accepts(stamp(chunk('base')))  # this process's own, stamped
+    assert not owner.accepts(chunk('base'))  # a server from before claims
+    assert not owner.accepts(chunk('1.0 sheep 7'))  # an older claim
+    owner.claims.add('9999999999.0 lamb 8')
+    assert not owner.accepts(chunk(CLAIM))  # a newer server took the robot

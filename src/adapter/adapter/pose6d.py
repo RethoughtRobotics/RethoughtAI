@@ -23,6 +23,13 @@ JOINTS = ('s0', 's1', 'e0', 'e1', 'w0', 'w1', 'w2')
 POSE = ('x', 'y', 'z', 'r1x', 'r1y', 'r1z', 'r2x', 'r2y', 'r2z')
 QUATERNION_POSE = ('x', 'y', 'z', 'qx', 'qy', 'qz', 'qw')
 RELATIVE = 'relative6d'  # the name a checkpoint's actions.json gives this representation
+BIMANUAL = ('left', 'right')
+
+
+# The pose of a plan as servers and runtimes exchange it in ROS messages: [x y z qx qy qz qw, gripper?] per arm, the
+# quaternion layout quaternion datasets were stored in.
+def message_layout(gripper, arms=BIMANUAL):
+    return Layout(tuple(arms), gripper, legacy=True)
 
 
 def rot6(rotation):
@@ -76,6 +83,26 @@ class Layout:
     @property
     def action_width(self):
         return len(self.pose) + self.gripper
+
+    @property
+    def state_size(self):  # all arms
+        return self.state_width * len(self.arms)
+
+    @property
+    def action_size(self):
+        return self.action_width * len(self.arms)
+
+    def state_pose(self, arm):
+        """The columns of arm number `arm`'s pose in a state row."""
+        return slice(arm * self.state_width, arm * self.state_width + len(self.pose))
+
+    def action_pose(self, arm):
+        """The columns of arm number `arm`'s pose in an action row."""
+        return slice(arm * self.action_width, arm * self.action_width + len(self.pose))
+
+    def action_gripper(self, arm):
+        """The column of arm number `arm`'s gripper in an action row (layouts with grippers)."""
+        return arm * self.action_width + len(self.pose)
 
     def current(self):
         """This layout with 6-D rotations: what `to_current` makes of its rows."""
