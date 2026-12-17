@@ -1113,11 +1113,16 @@ def train(args):
             raise SystemExit('--live_dir: needs --passes')
 
         def demo_set(episodes, repo_id, root):
-            # A demonstration episode: every frame a person's, as the training set's are.
+            # A demonstration episode: every frame a person's, as the training set's are. A rollout's chunks count
+            # only the steps a person drove (HG-DAgger, Kelly et al. 2019): a chunk that starts before the hand-back
+            # would otherwise teach the policy's own actions after it.
+            rollout = 'intervention' in LeRobotDatasetMetadata(repo_id, root=root).features
             base = LeRobotDataset(
                 repo_id=repo_id,
                 root=root,
-                delta_timestamps=delta_timestamps,
+                delta_timestamps={**delta_timestamps, 'intervention': delta_timestamps['action']}
+                if rollout
+                else delta_timestamps,
                 episodes=episodes,
                 video_backend=args.video_backend,
                 return_uint8=True,
@@ -1132,6 +1137,7 @@ def train(args):
                 ),
                 {},
                 extra,
+                human_steps=rollout,
             )
 
         def warm_up(batch):
