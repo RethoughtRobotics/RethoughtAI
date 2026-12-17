@@ -303,10 +303,3 @@ def merge(repo_id, sources, root):
     click.echo(f'Merged {sum(s.episodes for s in merger.sources)} episodes into {out}')
     for r in merger.ranges:
         click.echo(f'  {r}')
-
-
-@main.command()
-@click.argument('dataset_path', type=click.Path(exists=True))
-def quality(dataset_path):
-    """Score episode quality in a LeRobot v3 dataset."""
-    click.echo('adapt_cli quality: not yet implemented')

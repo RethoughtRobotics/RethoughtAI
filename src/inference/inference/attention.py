@@ -127,11 +127,6 @@ def serve(policy, cfg: dict, images: list[dict], requests, replies, batch: int =
         replies.flush()
 
 
-def capture(policy, observation: dict, tcp) -> Maps:
-    """Maps for one observation (as LeRobotPolicy takes it), by the method that suits the policy."""
-    return capture_many(policy, [(observation, tcp)])[0]
-
-
 def capture_many(policy, frames: list[tuple[dict, tuple]], batch: int = BATCH) -> list[Maps]:
     """Maps for (observation, TCP) pairs; SmolVLA runs `batch` frames per GPU call."""
     if policy.type == 'smolvla':
