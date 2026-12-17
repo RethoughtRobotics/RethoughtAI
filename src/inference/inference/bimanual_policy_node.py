@@ -451,6 +451,13 @@ class BimanualPolicyNode:
                 self._skip_logged_at = started
                 self.node.get_logger().warning(f'no plan for {started - self._planned_at:.2f} s: {self.skipped}')
 
+    def replace(self, policy):
+        """Plan with `policy` from the next plan on (inference.swap): a plan the old one is still making is dropped,
+        as on any invalidation, and the new one starts reset."""
+        with self.lock:
+            self.policy = policy
+            self._invalidate_locked()
+
     def close(self):
         """Request worker exit without joining/blocking a ROS callback."""
         with self.lock:
