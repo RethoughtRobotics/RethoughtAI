@@ -1479,6 +1479,26 @@ def live_rounds(
         quota.load_state_dict(saved['quota'])
         state.update(saved['state'])
 
+    # Loader wait: host time blocked on the DataLoader, as a share of the time between log lines.
+    waited, logged = 0.0, time.perf_counter()
+    profiler = None
+    if args.profile_dir:
+        # torch.profiler over --profile_steps training steps once the run is warm, CPU and CUDA, written as a Chrome
+        # trace for ui.perfetto.dev: where a step's time goes (loader, host dispatch, kernels, copies).
+        steps = args.profile_steps
+        profiler = torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
+            schedule=torch.profiler.schedule(wait=200, warmup=10, active=steps, repeat=1),
+            on_trace_ready=lambda p: (
+                p.export_chrome_trace(str(Path(args.profile_dir) / f'trace_{steps}steps.json.gz')),
+                (Path(args.profile_dir) / 'summary.txt').write_text(
+                    p.key_averages().table(sort_by='self_cuda_time_total', row_limit=40)
+                ),
+                logger.info(f'live: profile of {steps} steps written to {args.profile_dir}'),
+            ),
+        )
+        Path(args.profile_dir).mkdir(parents=True, exist_ok=True)
+        profiler.start()
     if args.live_load:
         restore(Path(args.live_load), copy=True)
         logger.info(f'live: continuing the model saved in {args.live_load} at step {state["step"]}')
@@ -1609,9 +1629,13 @@ def live_rounds(
             logger.info(f'live: model {n} (trunk step {state["step"]}, decay {length} steps)')
             continue
         mark = (state['step'], time.perf_counter())  # the rate counts training only, not compiling or waiting
+        fetched = time.perf_counter()
         for batch in dl:
+            waited += time.perf_counter() - fetched  # host time blocked on the loader for this batch
             loss, _ = train_step(prepared(batch))
             scheduler.step()
+            if profiler is not None:
+                profiler.step()
             state['step'] += 1
             if state['step'] % 10 == 0:
                 state['sps'] = (state['step'] - mark[0]) / (time.perf_counter() - mark[1])
@@ -1620,13 +1644,17 @@ def live_rounds(
             losses.append(loss.item())
             losses[:] = losses[-args.log_freq :]
             if state['step'] % args.log_freq == 0:
+                spent = time.perf_counter() - logged
                 logger.info(
                     f'live: step {state["step"]}  loss={np.mean(losses):.4f}  owed={quota.owed}  {state["sps"]:.1f} steps/s'
+                    f'  loader wait {waited / spent:.0%}'
                 )
+                waited, logged = 0.0, time.perf_counter()
             if state['step'] % 10 == 0:
                 status('training', steps_per_s=state['sps'])
             if state['step'] % 50 == 0 and arrived():
                 break  # rebuild the loader with the new episode; a few prefetched batches are dropped
+            fetched = time.perf_counter()
 
 
 def parse_args():
@@ -1738,6 +1766,12 @@ def parse_args():
         default=None,
         help="--live_dir, fresh: normalize by this stats.json (an earlier session's LIVE/stats.json), not the first episode",
     )
+    p.add_argument(
+        '--profile_dir',
+        default=None,
+        help='--live_dir: write a torch.profiler trace (Perfetto) of --profile_steps steps, 200 steps in, to this folder',
+    )
+    p.add_argument('--profile_steps', type=int, default=100, help='--profile_dir: training steps traced')
     p.add_argument(
         '--live_load',
         default=None,
