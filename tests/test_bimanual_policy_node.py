@@ -11,10 +11,11 @@ from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import RobotTrajectory
 from rclpy.qos import DurabilityPolicy
 from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import Bool, Empty
+from std_msgs.msg import Bool, Empty, String
 
 from adapter.lerobot_export import JOINTS
-from inference.bimanual_policy_node import ARMS, STALE, BimanualPolicyNode
+from inference.bimanual_policy_node import ARMS, BLEND, STALE, BimanualPolicyNode
+from inference.claim import CLAIM, CLAIM_TOPIC
 
 CFG = {
     'fps': 25,
@@ -43,7 +44,7 @@ class FakeNode:
         return callback
 
     def create_publisher(self, cls, topic, qos):
-        assert cls is RobotTrajectory and topic == CFG['chunk']
+        assert (cls, topic) in ((RobotTrajectory, CFG['chunk']), (String, CLAIM_TOPIC))
         self.publishers[topic] = []
         return SimpleNamespace(publish=lambda msg: self.publishers[topic].append(deepcopy(msg)))
 
@@ -58,7 +59,7 @@ class FakePolicy:
     features = {'observation.state': {}, **{c['key']: {} for c in IMAGES}}
 
     def __init__(self):
-        self.calls, self.resets = [], 0
+        self.calls, self.resets, self.prevs = [], 0, []
         self.hook = None
 
     def state(self, tcp_p, tcp_q, gripper, joints):
@@ -71,6 +72,7 @@ class FakePolicy:
 
     def __call__(self, obs, prev=None, history=()):
         self.calls.append(deepcopy(obs))
+        self.prevs.append(prev)
         if self.hook:
             self.hook()
         return actions()
@@ -136,9 +138,10 @@ def test_construction_subscriptions_and_only_one_pose_chunk_publisher(make):
         *(c['topic'] for c in IMAGES),
         CFG['joint_states'],
         CFG['engaged'],
+        CLAIM_TOPIC,
         *(CFG['arms'][arm][key] for arm in ARMS for key in ('tcp', 'cuff', 'home')),
     }
-    assert set(node.publishers) == {CFG['chunk']}
+    assert set(node.publishers) == {CFG['chunk'], CLAIM_TOPIC}
     assert node.qos[CFG['engaged']].durability == DurabilityPolicy.TRANSIENT_LOCAL
     assert not any('gripper' in topic for topic in (*node.subscriptions, *node.publishers))
     assert node.types[CFG['joint_states']] is JointState
@@ -590,4 +593,144 @@ def test_inpaint_continues_the_last_chunk_until_a_squeeze(make):
     assert server._known(node.time) is not None
     node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
     node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
-    assert server._known(node.time) is None  # the hand moved the arm off the last chunk
+    assert server._known(node.time) is None  # the hand moved the arm off the last chunk, and no TCP says where
+
+
+def test_after_a_squeeze_the_last_chunk_continues_from_where_the_arm_is(make):
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    node.time += 0.04
+    refresh(node)
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
+    unmoved = server.last[1]
+    tcp = {'left': np.array([0.7, 0.1, 0.2]), 'right': np.array([0.6, -0.3, 0.1])}
+    known, weights = server._known(node.time, tcp)
+    per = known.shape[1] // 2
+    assert np.allclose(known[0, :3], tcp['left']) and np.allclose(known[0, per : per + 3], tcp['right'])
+    # its motion is the last chunk's: every position shifted by one offset
+    shift = known[:, :3] - unmoved[: len(known), :3]
+    assert np.allclose(shift, shift[0])
+
+
+def test_only_the_newest_server_publishes_chunks(make):
+    """The semaphore: a server started later takes the robot and this one falls silent; an older claim changes nothing."""
+    server, node, _ = make()
+    msg = RobotTrajectory()
+    server.chunk_pub.publish(msg)
+    assert len(node.publishers[CFG['chunk']]) == 1
+    older = f'{float(CLAIM.split()[0]) - 5:.6f} sheep 1'
+    node.send(CLAIM_TOPIC, String(data=older))
+    server.chunk_pub.publish(msg)
+    assert len(node.publishers[CFG['chunk']]) == 2
+    newer = f'{float(CLAIM.split()[0]) + 5:.6f} lamb 2'
+    node.send(CLAIM_TOPIC, String(data=newer))
+    server.chunk_pub.publish(msg)
+    assert len(node.publishers[CFG['chunk']]) == 2
+
+
+def test_a_fresh_plan_starts_where_the_arms_are(make):
+    """No plan to continue (the first, or after a squeeze's release reset): the model gets the arms' poses as its
+    first step, so the plan cannot start away from the arm and lunge."""
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    known, weights = policy.prevs[0]
+    assert known.shape == (BLEND, 14) and weights[0] == 1.0 and weights[-1] < 0.2
+    assert np.all(np.diff(weights) <= 0) and np.allclose(known, known[0])  # held, released smoothly
+    tcp = server._observed_tcp
+    assert np.allclose(known[0, :3], tcp['left']) and np.allclose(known[0, 7:10], tcp['right'])
+
+
+def test_a_reset_after_a_squeeze_continues_the_plan_without_moving_it_again(make):
+    """Released, the next plan moves once to the arm; a later reset (the runtime re-engaging) keeps continuing that
+    plan where it is, so the executor's fade-in eases toward a plan that stays put. B (home) drops it."""
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    node.time += 0.04
+    refresh(node)
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=0))
+    node.send(CFG['engaged'], Bool(data=True))  # the runtime engages again after the release: a reset
+    node.time += 0.04
+    refresh(node)
+    assert server._step()  # the plan moved to the arm, once
+    anchored = server.last
+    with server.lock:
+        server._invalidate_locked()  # another reset
+    node.time += 0.04
+    refresh(node)
+    assert server._step()
+    known, _ = policy.prevs[-1]
+    steps = (node.time - anchored[0]) / server.dt
+    expected = np.interp(steps, np.arange(len(anchored[1])), anchored[1][:, 0])
+    assert known.shape[0] > 1 and known[0, 0] == pytest.approx(expected)
+    node.send(CFG['arms']['left']['home'], Empty())
+    node.time += 0.04
+    refresh(node)
+    server._step()
+    assert server.last is None or server.last[0] > anchored[0]  # never continued from before home
+
+
+def test_a_missed_plan_continues_from_the_last_plans_end(make):
+    """The last plan has run out (one was missed): the runtime holds its end, so the next plan leaves from there,
+    not from the arm or the model's own start."""
+    server, node, policy = make()
+    server.inpaint = True
+    assert server._step()
+    t0, last = server.last
+    node.time += 2.0 * len(last) * server.dt
+    known, weights = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
+    assert np.allclose(known, last[-1]) and weights[0] == 1.0 and weights[-1] < 0.2
+
+
+def test_after_a_squeeze_the_plan_keeps_the_gripper_as_the_hand_left_it(make):
+    """Closed by a cuff button during a correction: the next plan starts closed, not with the old plan's opening."""
+    server, node, policy = make(policy=GripperPolicy(), ready=False)
+    refresh(node)
+    node.send(CFG['engaged'], Bool(data=True))
+    for arm in ARMS:
+        node.send(CFG['arms'][arm]['gripper'], gripper_state(100.0))  # open
+    server.inpaint = server.plan_released = True  # as served live: planning on through corrections
+    assert server._step()
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.send(CFG['arms']['left']['gripper'], gripper_state(0.0))  # the cuff button closed it
+    node.time += 0.04
+    refresh(node)
+    server._observation()
+    known, _ = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
+    assert np.allclose(known[:, 7], 1.0)  # left: closed throughout
+    assert np.allclose(known[:, 15], 0.0)  # right: open, as observed
+
+
+def test_a_skipped_plan_says_why(make):
+    """No plan from a stale input names the input and its age, for the log."""
+    server, node, policy = make()
+    node.time += 0.6  # every input is now older than STALE
+    assert not server._step()
+    assert server.skipped.startswith('stale: ') and 'left_tcp 0.60 s old' in server.skipped
+    refresh(node)
+    assert server._step() and server.skipped is None
+
+
+def test_after_a_squeeze_the_plan_turns_to_start_at_the_wrist_as_the_hand_left_it(make):
+    """The hand turned the wrist: the moved plan starts at the observed orientation and keeps its own turning."""
+    from scipy.spatial.transform import Rotation
+
+    server, node, policy = make()
+    server.inpaint = server.plan_released = True
+    assert server._step()
+    node.send(CFG['arms']['left']['cuff'], DigitalIOState(state=1))
+    node.time += 0.04
+    refresh(node)
+    server._observation()
+    observed = Rotation.from_quat([0.0, 0.0, np.sin(0.3), np.cos(0.3)])  # turned 0.6 rad about z
+    server._observed_pose[3:7] = observed.as_quat()
+    t0, last = server.last
+    known, _ = server._known(node.time, {arm: np.zeros(3) for arm in ARMS})
+    assert (Rotation.from_quat(known[0, 3:7]) * observed.inv()).magnitude() < 1e-9
+    planned = Rotation.from_quat(last[0, 3:7]).inv() * Rotation.from_quat(last[-1, 3:7])
+    moved = Rotation.from_quat(known[0, 3:7]).inv() * Rotation.from_quat(known[-1, 3:7])
+    assert (planned.inv() * moved).magnitude() < 1e-6 or len(known) == 1

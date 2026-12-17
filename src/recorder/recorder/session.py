@@ -100,6 +100,8 @@ class EpisodeBag:
         self._provenance.join(timeout=40)  # not while it still writes into the folder
         if self._dir.exists():
             shutil.rmtree(self._dir)
+        with open(self._dir.parent / 'discarded.log', 'a') as log:  # the session's count of discards
+            log.write(f'{time.time():.0f} {self._dir.name}\n')
 
     def frames(self, image_topic: str | None) -> int | None:
         """Messages recorded on image_topic, from the stopped bag's metadata; None if unknown."""
@@ -143,8 +145,17 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
     )
     trigger.start()
 
+    def folder():
+        """Where the next episode goes: SESSION, or SESSION/rollouts in the live window's policy mode (a rollout,
+        exported apart and trained on its corrected frames only)."""
+        return session_dir / 'rollouts' if getattr(screen, 'mode', '').startswith('policy') else session_dir
+
+    if screen is not None and hasattr(screen, 'mode'):
+        screen.numbering = lambda: _next_episode(folder())  # the screen's number follows a mode change
+
     click.echo(f'Session: {session_dir}')
     click.echo('Press record to begin. Ctrl+C to end session.\n')
+    episode = _next_episode(folder())
     if screen:
         screen.episode = episode
         screen.idle()
@@ -159,8 +170,10 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             start_evt.wait()
             start_evt.clear()
 
-            episode = _next_episode(session_dir)  # rescan: episodes may have been removed or renumbered
-            bag = EpisodeBag(session_dir / f'episode_{episode:03d}', topics, custom_data)
+            into = folder()
+            into.mkdir(exist_ok=True)
+            episode = _next_episode(into)  # rescan: episodes may have been removed or renumbered
+            bag = EpisodeBag(into / f'episode_{episode:03d}', topics, custom_data)
             started = time.monotonic()
             if screen:
                 screen.episode = episode
@@ -176,6 +189,8 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             bag.stop()  # the episode ends at stop, not when it is saved or discarded
             if screen:
                 screen.decide(length, bag.frames(image_topic))
+                if hasattr(screen, 'review'):
+                    screen.review(bag._dir)
             _set_title(episode, 'save or discard?')
             click.echo(f'[episode {episode:03d}] Stopped: save or discard.')
 
@@ -202,7 +217,7 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             # deciding (or a button bounce), which would otherwise start recording at once.
             trigger.idle()
             start_evt.clear()
-            episode = _next_episode(session_dir)
+            episode = _next_episode(folder())
             if screen:
                 screen.episode = episode
                 screen.idle()

@@ -272,6 +272,8 @@ def start(args) -> None:
     recipe = yaml.safe_load(recipe_path.read_text())
     for assignment in args.set:
         apply_set(recipe, assignment)
+    if not recipe.get('dataset') or not recipe.get('revision'):
+        sys.exit(f'{args.recipe} names no dataset: --set dataset=OWNER/NAME --set revision=COMMIT')
     run = f'smoke_{args.run}' if args.smoke else args.run
     if not re.fullmatch(r'[A-Za-z0-9_-]+', run):
         sys.exit(f'unsafe run name {run!r}')
@@ -321,7 +323,9 @@ def start(args) -> None:
         if '--time=' not in submit:
             sys.exit("--time: the server's submit command has no --time= to replace")
         submit = re.sub(r'--time=\S+', f'--time={args.time}', submit)
-    job = ssh(host, f'cd {run_dir} && ' + submit.format(job=f'{run_dir}/job.sh', log=f'{run_dir}/job.log'))
+    # Braced: `cd D && cmd &` backgrounds the whole list in a subshell that keeps ssh's output open, so ssh would
+    # wait for the job to end; only the submit command itself may go to the background.
+    job = ssh(host, f'cd {run_dir} && {{ ' + submit.format(job=f'{run_dir}/job.sh', log=f'{run_dir}/job.log') + '; }')
     meta['job'] = job.split()[-1] if job else None
     ssh(host, f'cat > {run_dir}/job', f'{meta["job"]}\n'.encode())  # not meta.json: the job may be writing it
     print(f'started {run} on {meta["server"]}: job {meta["job"]}')

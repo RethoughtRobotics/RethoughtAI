@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,10 +44,13 @@ from lerobot.policies.vita.configuration_vita import VitaConfig
 from lerobot.utils.collate import lerobot_collate_fn
 from lerobot.utils.random_utils import set_seed
 
+from adapter.pose6d import RELATIVE
+
 from .augment import ABCAugment
 from .ckpt_sync import CheckpointSync
 from .compute_stats import compute_stats
 from .plan_metrics import plan_stats, sample_plans
+from .quota_sampler import QuotaSampler
 from .replay_sampler import ReplaySampler
 from .warmstart import (
     SOURCE_KEY,
@@ -422,6 +426,7 @@ def save_ckpt(
     actions: str = 'tcp_relative',
     trained_on: dict | None = None,
     training: dict | None = None,
+    state_names: list[str] | None = None,
 ) -> Path:
     ckpt_dir = output_dir / 'checkpoints' / f'{step:06d}'
     model_dir = ckpt_dir / 'pretrained_model'
@@ -454,8 +459,9 @@ def save_ckpt(
             json.dump({'of': 17, 'dims': state_dims}, f)
     if actions != 'tcp_relative':
         # What the policy reads and outputs: inference must not apply the TCP-relative transform to it.
+        # With the state names it was trained on: inference reads the pose layout from them (adapter.pose6d).
         with open(model_dir / 'actions.json', 'w') as f:
-            json.dump({'actions': actions}, f)
+            json.dump({'actions': actions, **({'state_names': list(state_names)} if state_names else {})}, f)
 
     if trained_on is not None:
         # The datasets and their task prompts: a language-conditioned policy only knows these exact strings.
@@ -550,8 +556,10 @@ def train(args):
     )
 
     # ── stats ─────────────────────────────────────────────────────────────────
-    if args.init_from and args.vision_encoder:
-        raise SystemExit("--vision_encoder with --init_from: the checkpoint's encoder and image stats are kept")
+    if args.init_from and (
+        args.vision_encoder or args.vision_model or args.image_size or args.n_obs_steps or args.n_action_steps
+    ):
+        raise SystemExit("--init_from keeps the checkpoint's encoder, image size, observation and action steps")
     # An update from a training checkpoint (checkpoints/NNNNNN, with its optimizer) continues that run: its weights and
     # Adam state, no warmup by default, at --lr (a step up from the base's rate, say). A bare model folder or Hub model
     # has no optimizer state, so the update starts a fresh optimizer with a warmup instead.
@@ -585,6 +593,20 @@ def train(args):
                 raise SystemExit('--vision_encoder: Multi-Task DiT only')
             VISION_RECIPES[args.vision_encoder].apply(policy_cfg)
             logger.info(f'Vision encoder: {args.vision_encoder} {VISION_RECIPES[args.vision_encoder]}')
+        if args.vision_model or args.image_size:
+            if not getattr(policy_cfg, 'image_resize_pad', False):
+                raise SystemExit('--vision_model, --image_size: a padded recipe (--vision_encoder dinov3)')
+            if args.vision_model:  # another size of the recipe's backbone family, e.g. DINOv3 ViT-S+/16
+                policy_cfg.vision_encoder_name = args.vision_model
+            if args.image_size:
+                policy_cfg.image_resize_shape = (args.image_size, args.image_size)
+            logger.info(f'Vision: {policy_cfg.vision_encoder_name} at {policy_cfg.image_resize_shape}')
+        if args.n_obs_steps:
+            if args.policy_type != 'multi_task_dit':
+                raise SystemExit('--n_obs_steps: Multi-Task DiT only')
+            policy_cfg.n_obs_steps = args.n_obs_steps
+        if args.n_action_steps:  # the steps of each plan the robot executes before the next (the config's default)
+            policy_cfg.n_action_steps = args.n_action_steps
         action_offsets = list(policy_cfg.action_delta_indices)
         # TCP-relative action stats depend on the horizon (later steps drift further from the
         # current pose) and on where the window starts, so the cache is keyed by both.
@@ -608,8 +630,8 @@ def train(args):
             args.actions,
         )
     state_dims = parse_state_dims(args.state_dims)
-    if args.actions == 'raw' and state_dims is not None:
-        raise SystemExit("--state_dims index the 17-D TCP-relative state; --actions raw keeps the dataset's state")
+    if args.actions != 'tcp_relative' and state_dims is not None:
+        raise SystemExit('--state_dims index the 17-D TCP-relative state; other --actions keep their own state')
     if args.init_from:
         actions_file = Path(args.init_from) / 'actions.json'
         trained = json.loads(actions_file.read_text())['actions'] if actions_file.exists() else 'tcp_relative'
@@ -642,8 +664,9 @@ def train(args):
         f'({len(train_episodes)} training episodes: {train_episodes[:5]}...)'
     )
     delta_timestamps = {'action': [k / FPS for k in action_offsets]}
-    if policy_cfg.n_obs_steps > 1:
-        # Observation history (e.g. DiT: frames t-1 and t) for the state and every kept camera.
+    if policy_cfg.n_obs_steps > 1 or policy_cfg.type == 'multi_task_dit':
+        # Observation history (e.g. DiT: frames t-1 and t) for the state and every kept camera. The DiT expects
+        # the time axis even at one step, so it always gets the window.
         ds_meta = LeRobotDatasetMetadata(args.dataset_repo_id, root=dataset_dir)
         obs_keys = ['observation.state'] + (args.cameras or list(ds_meta.camera_keys))
         for key in obs_keys:
@@ -681,10 +704,10 @@ def train(args):
         if args.corrections_interventions_only:  # who drove each chunk step, for the loss mask
             corr_timestamps = {**delta_timestamps, 'intervention': delta_timestamps['action']}
 
-        def correction_set(episodes):
+        def correction_set(episodes, repo_id=args.corrections_repo_id, root=args.corrections_dir):
             base = LeRobotDataset(
-                repo_id=args.corrections_repo_id,
-                root=args.corrections_dir,
+                repo_id=repo_id,
+                root=root,
                 delta_timestamps=corr_timestamps,
                 episodes=episodes,
                 video_backend=args.video_backend,
@@ -718,7 +741,10 @@ def train(args):
         logger.info(f'Frames fitted to {policy_cfg.image_resize_shape} in the DataLoader workers')
     augment = None
     if args.augment == 'abc':
-        augment = ABCAugment(list(train_dataset.meta.camera_keys), geometric=args.augment_geometric)
+        cameras = list(train_dataset.meta.camera_keys)
+        augment = ABCAugment(
+            cameras, geometric=cameras if args.augment_geometric == ['all'] else args.augment_geometric
+        )
         logger.info(
             f'Augmentation (on the GPU, per batch): ABC colour jitter on {augment.cameras}, rotation and '
             f'crop on {sorted(augment.geometric) or "none"}'
@@ -1060,6 +1086,7 @@ def train(args):
             args.actions,
             trained_on,
             training_record(step, time.perf_counter() - t_start, device),
+            train_dataset.meta.features['observation.state'].get('names'),
         )
         if sync is not None:
             sync.push(ckpt)
@@ -1080,6 +1107,98 @@ def train(args):
         torch.nn.utils.clip_grad_norm_(policy.parameters(), args.grad_clip)
         optimizer.step()
         return loss, output_dict
+
+    if args.live_dir:
+        if args.passes is None:
+            raise SystemExit('--live_dir: needs --passes')
+
+        def demo_set(episodes, repo_id, root):
+            # A demonstration episode: every frame a person's, as the training set's are.
+            base = LeRobotDataset(
+                repo_id=repo_id,
+                root=root,
+                delta_timestamps=delta_timestamps,
+                episodes=episodes,
+                video_backend=args.video_backend,
+                return_uint8=True,
+            )
+            trained_on['tasks'] = sorted(set(trained_on['tasks']) | set(base.meta.tasks.index))
+            # A rollout's own columns (intervention: which frames a person corrected, read before this) dropped,
+            # so it shares a batch with demos.
+            extra = set(base.meta.features) - set(base_train.meta.features)
+            return base, CorrectionFrames(
+                CupToContainerDataset(
+                    base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
+                ),
+                {},
+                extra,
+            )
+
+        def warm_up(batch):
+            """Compile on `batch` (any values, the real shapes) without changing a weight: no optimizer step."""
+            before = {k: v.detach().clone() for k, v in policy.state_dict().items()}
+            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=use_autocast):
+                loss, _ = model(preprocessor(batch))
+            loss.backward()
+            optimizer.zero_grad(set_to_none=True)
+            policy.load_state_dict(before)
+            if any(not torch.equal(v, before[k]) for k, v in policy.state_dict().items()):
+                raise RuntimeError('warm-up changed the weights')
+
+        def restat(root, index, path):
+            """Normalize by the first episode (ROOT, INDEX), its stats written to PATH, or by the stats already in PATH
+            (ROOT None): compiled once, the policy takes the new stats outside the graph."""
+            nonlocal preprocessor, postprocessor
+            if root is None:
+                new = json.loads(Path(path).read_text())
+            else:
+                new = compute_stats(
+                    f'live/{root.name}',
+                    root,
+                    path,
+                    args.video_backend,
+                    chunk_size,
+                    action_offsets[0],
+                    [index],
+                    args.actions,
+                )
+            if state_dims is not None:
+                new = select_state_stats(new, state_dims)
+            if args.vision_encoder and VISION_RECIPES[args.vision_encoder].pretraining_stats:
+                new.update({k: v for k, v in stats_json.items() if k.startswith('observation.images.')})
+            stats_json.clear()
+            stats_json.update(new)  # in place: the episode datasets and every save read this dict
+            trained_on.update(datasets=['live'], tasks=[])  # the training set gave shapes only, not data or prompts
+            preprocessor, postprocessor = make_pre_post_processors(
+                policy_cfg=policy_cfg, dataset_stats=_json_stats_to_tensors(stats_json, device)
+            )
+
+        fresh = corrections is None
+        if fresh and args.init_from:
+            raise SystemExit('--live_dir: a fresh model (no corrections) starts untrained, not --init_from')
+        live_rounds(
+            Path(args.live_dir),
+            args,
+            # Continued: the demos and earlier corrections replayed. Fresh: nothing yet; the first episode sets
+            # the stats and the training set only gives the shapes the model compiles for.
+            quota_old=[] if fresh else base_indices + new,
+            parts=[] if fresh else [demo_frames, corr_frames],
+            correction_set=demo_set if fresh else correction_set,
+            template=train_dataset if fresh else None,
+            warm_up=warm_up,
+            restat=restat if fresh else None,
+            policy_cfg=policy_cfg,
+            camera_keys=train_dataset.meta.camera_keys,
+            collate_fn=collate_fn,
+            device=device,
+            train_step=train_step,
+            save=save,
+            scheduler=scheduler,
+            optimizer=optimizer,
+            policy=policy,
+            augment=augment,
+        )
+        return
 
     if args.decay_from:
         # Only decay branches, each from a saved stable checkpoint (weights, optimizer state, step), as the
@@ -1225,6 +1344,271 @@ def train(args):
     logger.info('Training complete.')
 
 
+def live_rounds(
+    live,
+    args,
+    quota_old,
+    parts,
+    correction_set,
+    policy_cfg,
+    camera_keys,
+    collate_fn,
+    device,
+    train_step,
+    save,
+    scheduler,
+    optimizer,
+    policy,
+    augment,
+    template=None,
+    warm_up=None,
+    restat=None,
+):
+    """Train while episodes arrive (training/live.py), never ending on its own.
+
+    An episode is one exported shard in LIVE/episodes/NAME (done.json once complete). Its human frames are owed
+    --passes draws at the --replay mix (QuotaSampler), everything trained so far replayed. When nothing is owed, a
+    decay branch of --decay_frac of the steps since the last model is saved as LIVE/models/N (N = 1, 2, ...), and the
+    trunk waits at constant lr for the next episode. LIVE/status.json says what it is doing, for the window.
+    """
+    (live / 'episodes').mkdir(parents=True, exist_ok=True)
+    (live / 'models').mkdir(exist_ok=True)
+    quota = QuotaSampler(quota_old, args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
+    drop = getattr(policy_cfg, 'drop_n_last_frames', 0)
+    fit = policy_cfg.image_resize_shape if getattr(policy_cfg, 'image_resize_pad', False) else None
+    episodes, losses = [], []
+    state = dict(step=0, since=0, sps=0.0, models=len([d for d in (live / 'models').iterdir() if d.name.isdigit()]))
+
+    def status(phase, **extra):
+        tmp = live / 'status.json.tmp'
+        tmp.write_text(
+            json.dumps(
+                dict(
+                    phase=phase,
+                    step=state['step'],
+                    models=state['models'],
+                    owed=quota.owed,
+                    episodes=episodes,
+                    loss=float(np.mean(losses)) if losses else None,
+                    updated=time.time(),
+                    lr=optimizer.param_groups[0]['lr'],
+                    **extra,
+                )
+            )
+        )
+        tmp.replace(live / 'status.json')
+
+    def arrived():
+        known = {e['name'] for e in episodes}
+        return [d for d in sorted((live / 'episodes').iterdir()) if (d / 'done.json').exists() and d.name not in known]
+
+    def loader():
+        ds = torch.utils.data.ConcatDataset(parts)
+        ds = FitFrames(ds, camera_keys, fit) if fit else ds
+        return torch.utils.data.DataLoader(
+            ds,
+            batch_sampler=quota,
+            num_workers=args.num_workers,
+            pin_memory=device.type == 'cuda',
+            collate_fn=collate_fn,
+            prefetch_factor=2 if args.num_workers > 0 else None,
+            persistent_workers=args.num_workers > 0,
+        )
+
+    def prepared(batch):
+        for k in list(batch):
+            if 'image' in k and batch[k].dtype == torch.uint8:
+                batch[k] = batch[k].to(device, non_blocking=True).to(torch.float32) / 255.0
+        return augment(batch) if augment is not None else batch
+
+    if template is not None:  # compile before the first episode, on zeros of a training batch's shapes
+        status('compiling')
+        ds = FitFrames(template, camera_keys, fit) if fit else template
+        one = (collate_fn or torch.utils.data.default_collate)([ds[0]] * args.batch_size)
+        warm_up(prepared({k: torch.zeros_like(v) if torch.is_tensor(v) else v for k, v in one.items()}))
+        logger.info('live: compiled, waiting for the first episode')
+    normalized = False
+    if restat is not None and args.live_stats:  # a session restarted: the normalization its first episode set
+        shutil.copy(args.live_stats, live / 'stats.json')
+        restat(None, None, live / 'stats.json')
+        normalized = True
+        logger.info(f'live: normalization from {args.live_stats}')
+
+    def take(d):
+        """Add episode folder D to the training set: (its frames, the indices of its human frames in the set)."""
+        # An exported shard holds its one episode; done.json may name another dataset's (live_episode), to replay one.
+        index = json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0)
+        base, frames = correction_set([index], repo_id=f'live/{d.name}', root=d)
+        columns = base.hf_dataset.with_format('numpy')
+        held = (
+            intervention_mask(columns['intervention']) if 'intervention' in columns.column_names else [True] * len(base)
+        )
+        offset = sum(len(p) for p in parts)
+        parts.append(frames)
+        return len(base), [offset + i for i in range(len(base) - drop) if held[i]]
+
+    # A reset (LIVE/reset, the window's Reset) starts over in this process, compiled: the untrained weights, a fresh
+    # optimizer and schedule, no episodes; the normalization stays.
+    untrained = {k: v.detach().clone() for k, v in policy.state_dict().items()}
+    schedule0, lrs0 = scheduler.state_dict(), [g['lr'] for g in optimizer.param_groups]
+    dl = None
+    while True:
+        if template is not None and (live / 'reset').exists():  # fresh models only: a continued one keeps its data
+            stamp = time.strftime('%Y%m%d_%H%M%S')
+            for name in ('episodes', 'models'):
+                (live / name).rename(live / f'{name}_before_{stamp}')
+                (live / name).mkdir()
+            policy.load_state_dict(untrained)
+            optimizer.state.clear()
+            for group, lr in zip(optimizer.param_groups, lrs0, strict=True):
+                group['lr'] = lr
+            scheduler.load_state_dict(schedule0)
+            parts.clear()
+            episodes.clear()
+            losses.clear()
+            quota = QuotaSampler([], args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
+            state.update(step=0, since=0, models=0)
+            dl = None
+            (live / 'reset').unlink()
+            logger.info(f'live: reset; earlier episodes and models kept as *_before_{stamp}')
+        if template is not None and (live / 'switch').exists():
+            # The window's session switch: {"save": A, "load": B}. This model (weights, optimizer, schedule, sampler,
+            # its episodes and models) is kept as LIVE/saved/A; B's comes back, or with no B an untrained one starts.
+            request = json.loads((live / 'switch').read_text())
+            keep = live / 'saved' / request['save']
+            if keep.exists():
+                keep.rename(keep.with_name(f'{keep.name}_before_{time.strftime("%Y%m%d_%H%M%S")}'))
+            keep.mkdir(parents=True)
+            status('saving')
+            torch.save(
+                dict(
+                    policy=policy.state_dict(),
+                    optimizer=optimizer.state_dict(),
+                    scheduler=scheduler.state_dict(),
+                    quota=quota.state_dict(),
+                    state=dict(state),
+                    episodes=episodes,
+                    losses=losses,
+                ),
+                keep / 'trainer.pt',
+            )
+            for name in ('episodes', 'models'):
+                (live / name).rename(keep / name)
+            parts.clear()
+            quota = QuotaSampler([], args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
+            back = live / 'saved' / request['load'] if request.get('load') else None
+            if back is not None and (back / 'trainer.pt').exists():
+                status('loading')
+                saved = torch.load(back / 'trainer.pt', weights_only=False)
+                for name in ('episodes', 'models'):
+                    (back / name).rename(live / name)
+                policy.load_state_dict(saved['policy'])
+                optimizer.load_state_dict(saved['optimizer'])
+                scheduler.load_state_dict(saved['scheduler'])
+                episodes[:], losses[:] = saved['episodes'], saved['losses']
+                for e in episodes:  # the same order, so the sampler's frame indices mean the same frames
+                    take(live / 'episodes' / e['name'])
+                quota.load_state_dict(saved['quota'])
+                state.update(saved['state'])
+                (back / 'trainer.pt').unlink()
+                back.rmdir()
+            else:
+                for name in ('episodes', 'models'):
+                    (live / name).mkdir()
+                policy.load_state_dict(untrained)
+                optimizer.state.clear()
+                for group, lr in zip(optimizer.param_groups, lrs0, strict=True):
+                    group['lr'] = lr
+                scheduler.load_state_dict(schedule0)
+                episodes.clear()
+                losses.clear()
+                state.update(step=0, since=0, models=0)
+            dl = None
+            (live / 'switch').unlink()
+            logger.info(f'live: kept this model as saved/{request["save"]}, now {request.get("load") or "a new one"}')
+        fresh = arrived()
+        for d in fresh:
+            if restat is not None and not normalized:
+                normalized = True
+                status('normalizing')
+                restat(d, json.loads((d / 'done.json').read_text() or '{}').get('live_episode', 0), live / 'stats.json')
+                logger.info(f'live: normalization from {d.name}')
+            frames, human = take(d)
+            if human:
+                quota.add(human, args.passes)
+            episodes.append(dict(name=d.name, frames=frames, human=len(human), at_step=state['step']))
+            logger.info(f'live: {d.name}, {len(human)} human frames of {frames}, {quota.owed} draws owed')
+        if parts and (fresh or dl is None):
+            dl = loader()
+        if args.live_nonstop and parts and not quota.owed and state['since'] < args.save_freq:
+            quota.revisit()  # a fresh model trains on, a pass over everything at a time, a model every --save_freq
+        if not quota.owed and not state['since']:
+            status('waiting')
+            time.sleep(2)
+            continue
+        if not quota.owed:  # caught up: a decay branch of the steps since the last model becomes the next model
+            length = max(1, round(args.decay_frac * state['since']))
+            quota.decay(length)
+            batches = iter(dl)
+            # Numbered by the episodes it learned (model 3: episodes 1 to 3); nonstop, model N is made again every
+            # --save_freq steps until episode N+1 arrives, each a decay of a longer-trained trunk.
+            n = len(episodes)
+            out = live / 'models' / str(n)
+            new = live / 'models' / f'.{n}.new'
+            shutil.rmtree(new, ignore_errors=True)
+            status('decaying', decay_steps=length)
+            decayed = [0]
+
+            def decay_step():
+                out = train_step(prepared(next(batches)))
+                decayed[0] += 1
+                if decayed[0] % 10 == 0:  # the window plots the lr falling
+                    status('decaying', decay_steps=length)
+                return out
+
+            DecayBranch(policy, optimizer, length, args.decay_shape).run(
+                decay_step, lambda: save(state['step'], new, None)
+            )
+            (new / 'info.json').write_text(
+                json.dumps(
+                    dict(
+                        model=n,
+                        trunk_step=state['step'],
+                        decay_steps=length,
+                        episodes=[e['name'] for e in episodes],
+                        loss=float(np.mean(losses)) if losses else None,
+                        saved=time.time(),
+                    )
+                )
+            )
+            if out.exists():  # the earlier model N: the new one replaces it whole, never mixed with it
+                out.rename(live / 'models' / f'.{n}.old')
+            new.rename(out)
+            shutil.rmtree(live / 'models' / f'.{n}.old', ignore_errors=True)
+            state.update(models=n, since=0)
+            logger.info(f'live: model {n} (trunk step {state["step"]}, decay {length} steps)')
+            continue
+        mark = (state['step'], time.perf_counter())  # the rate counts training only, not compiling or waiting
+        for batch in dl:
+            loss, _ = train_step(prepared(batch))
+            scheduler.step()
+            state['step'] += 1
+            if state['step'] % 10 == 0:
+                state['sps'] = (state['step'] - mark[0]) / (time.perf_counter() - mark[1])
+                mark = (state['step'], time.perf_counter())
+            state['since'] += 1
+            losses.append(loss.item())
+            losses[:] = losses[-args.log_freq :]
+            if state['step'] % args.log_freq == 0:
+                logger.info(
+                    f'live: step {state["step"]}  loss={np.mean(losses):.4f}  owed={quota.owed}  {state["sps"]:.1f} steps/s'
+                )
+            if state['step'] % 10 == 0:
+                status('training', steps_per_s=state['sps'])
+            if state['step'] % 50 == 0 and arrived():
+                break  # rebuild the loader with the new episode; a few prefetched batches are dropped
+
+
 def parse_args():
     p = argparse.ArgumentParser(description='Train ACT or SmolVLA on CupToContainer')
     p.add_argument('--policy_type', choices=['act', 'smolvla', 'multi_task_dit', 'vita'], required=True)
@@ -1330,6 +1714,29 @@ def parse_args():
         help="Multi-Task DiT vision recipe from vision_encoders.VISION_RECIPES (default: the config's, clip)",
     )
     p.add_argument(
+        '--live_stats',
+        default=None,
+        help="--live_dir, fresh: normalize by this stats.json (an earlier session's LIVE/stats.json), not the first episode",
+    )
+    p.add_argument(
+        '--live_nonstop',
+        action='store_true',
+        help='--live_dir: never wait; when caught up, another pass over every frame, a model every --save_freq steps',
+    )
+    p.add_argument(
+        '--live_dir',
+        default=None,
+        help='Train while episodes arrive in LIVE_DIR/episodes, saving models to LIVE_DIR/models (live_rounds)',
+    )
+    p.add_argument(
+        '--vision_model',
+        default=None,
+        help='Hugging Face backbone within the recipe, e.g. facebook/dinov3-vits16plus-pretrain-lvd1689m',
+    )
+    p.add_argument('--image_size', type=int, default=None, help="Square side cameras are padded to (recipe's: 224)")
+    p.add_argument('--n_obs_steps', type=int, default=None, help='Multi-Task DiT observation steps (default 2)')
+    p.add_argument('--n_action_steps', type=int, default=None, help='Steps of each plan executed (DiT default 24)')
+    p.add_argument(
         '--vision_lr_multiplier',
         type=float,
         default=None,
@@ -1345,7 +1752,7 @@ def parse_args():
         '--augment_geometric',
         nargs='*',
         default=[],
-        help='With --augment abc: cameras also rotated +-5 degrees and cropped to 95%% (ABC: the scene camera)',
+        help='With --augment abc: cameras also rotated +-5 degrees and cropped to 95%% (ABC: the scene camera); all: every',
     )
     p.add_argument('--weight_decay', type=float, default=None, help='AdamW weight decay (ABC-DiT: 0.01)')
     p.add_argument('--adam_betas', type=float, nargs=2, default=None, help='AdamW betas (ABC-DiT: 0.9 0.95)')
@@ -1485,8 +1892,9 @@ def parse_args():
     p.add_argument(
         '--actions',
         choices=ACTIONS,
-        default='tcp_relative',
-        help="tcp_relative: one arm's 15-D state and 8-D absolute TCP goals, as a 17-D state and 7-D "
+        default=RELATIVE,
+        help=f'{RELATIVE}: adapter.pose6d, 6-D rotations and chunks relative to the current pose (every dataset from '
+        "now on, any arms); tcp_relative: one arm's 15-D state and 8-D absolute TCP goals, as a 17-D state and 7-D "
         'TCP-relative actions (CupToContainer); raw: state and actions as the dataset stores them',
     )
     p.add_argument(
@@ -1515,8 +1923,12 @@ def parse_args():
         p.error('--corrections_share must be in (0, 1)')
     if (args.replay is None) != (args.passes is None):
         p.error('--replay and --passes go together')
-    if args.passes is not None and (args.corrections_share is not None or not args.corrections_repo_id):
-        p.error('--replay/--passes: the new data is --corrections_repo_id, and they replace --corrections_share')
+    if args.passes is not None and (
+        args.corrections_share is not None or not (args.corrections_repo_id or args.live_dir)
+    ):
+        p.error(
+            '--replay/--passes: the new data is --corrections_repo_id or --live_dir; they replace --corrections_share'
+        )
     if args.corrections_share_episodes and not args.corrections_repo_id:
         p.error('--corrections_share_episodes needs an extra dataset (--corrections_repo_id)')
     if args.corrections_share_episodes and args.pcgrad:

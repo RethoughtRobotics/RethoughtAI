@@ -150,6 +150,9 @@ class BimanualReplayPolicy:
         return self.actions[k].copy()
 
 
+ACTIONS_KEY = 'rethought.actions'  # where model_config keeps a checkpoint's actions.json
+
+
 def model_dir(model, revision=None):
     """Local checkpoint directory: `model` itself or its Hub download."""
     if Path(model).is_dir():
@@ -160,12 +163,27 @@ def model_dir(model, revision=None):
 
 
 def model_config(model, revision=None):
-    """The checkpoint's config.json, without loading the weights."""
+    """The checkpoint's config.json, without loading the weights, with its actions.json (the representation it was
+    trained on, train.save_ckpt) under ACTIONS_KEY when it has one."""
     if Path(model).is_dir():
-        return json.loads((Path(model) / 'config.json').read_text())
-    from huggingface_hub import hf_hub_download
+        config = json.loads((Path(model) / 'config.json').read_text())
+    else:
+        from huggingface_hub import hf_hub_download
 
-    return json.loads(Path(hf_hub_download(model, 'config.json', revision=revision)).read_text())
+        config = json.loads(Path(hf_hub_download(model, 'config.json', revision=revision)).read_text())
+    actions = model_file(model, 'actions.json', revision)
+    if actions is not None:
+        config[ACTIONS_KEY] = json.loads(actions.read_text())
+    return config
+
+
+def pose_layout(config):
+    """The pose6d Layout of a relative6d checkpoint (model_config), from the state names it was trained on; None
+    for the earlier representations."""
+    from adapter.pose6d import RELATIVE, Layout
+
+    actions = config.get(ACTIONS_KEY, {})
+    return Layout.of(actions['state_names']) if actions.get('actions') == RELATIVE else None
 
 
 def model_file(model, name, revision=None):
@@ -228,7 +246,13 @@ def chunk_length(config):
 
 
 def action_layout(config):
-    """Validate the state/action contract before loading weights or starting a runtime."""
+    """Validate the state/action contract before loading weights or starting a runtime. A two-arm relative6d
+    checkpoint serves as 'bimanual_absolute': LeRobotPolicy converts to and from absolute quaternion poses."""
+    poses = pose_layout(config)
+    if poses is not None:
+        if len(poses.arms) != 2:
+            raise ValueError(f'relative6d serving is for two arms; this checkpoint has {poses.arms}')
+        return 'bimanual_absolute'
     layout = (
         config['input_features']['observation.state']['shape'][0],
         config['output_features']['action']['shape'][0],
@@ -249,6 +273,9 @@ def action_layout(config):
 def bimanual_grippers(config):
     """True for a two-arm checkpoint with grippers: state [pose 7, gripper, joints 7] and action [goal 7, gripper] per
     arm, the gripper 0 open .. 1 closed (adapt lerobot --gripper); False for the pose-only (28, 14) layout."""
+    poses = pose_layout(config)
+    if poses is not None:
+        return poses.gripper
     return (
         config['input_features']['observation.state']['shape'][0],
         config['output_features']['action']['shape'][0],
@@ -365,8 +392,9 @@ class LeRobotPolicy:
 
         path = model_dir(model, revision)
         cfg = load_config(path)
-        config = json.loads((path / 'config.json').read_text())
+        config = model_config(path)
         layout = action_layout(config)
+        self.poses = pose_layout(config)  # relative6d: the conversions are adapter.pose6d's
         self.bimanual = layout == 'bimanual_absolute'
         self.grippers = self.bimanual and bimanual_grippers(config)
         self.absolute = layout in ('absolute', 'bimanual_absolute')
@@ -449,7 +477,7 @@ class LeRobotPolicy:
         # runtime gives each TCP quaternion that sign (bimanual_policy_node).
         self.quaternion_reference = None
         stats = (self.normalizer.stats or {}).get('observation.state', {}) if self.normalizer is not None else {}
-        if self.bimanual and stats.get('mean') is not None:
+        if self.bimanual and self.poses is None and stats.get('mean') is not None:
             mean = torch.as_tensor(stats['mean']).detach().cpu().double().numpy()
             right = 18 if self.grippers else 17  # where the right arm's quaternion starts in the state
             self.quaternion_reference = {'left': mean[3:7], 'right': mean[right : right + 4]}
@@ -493,6 +521,13 @@ class LeRobotPolicy:
         """observation.state for this checkpoint's layout."""
         if self._zero_gripper:
             gripper = {'left': 0.0, 'right': 0.0} if getattr(self, 'grippers', False) else 0.0
+        if getattr(self, 'poses', None) is not None:
+            from adapter.pose6d import Layout, to_current
+
+            stored = Layout(self.poses.arms, self.poses.gripper, legacy=True)
+            grip = (lambda a: [gripper[a]]) if self.poses.gripper else (lambda a: [])
+            row = np.concatenate([np.r_[tcp_p[a], tcp_q[a], grip(a), joints[a]] for a in self.poses.arms])
+            return to_current(stored, state=row)[0].astype(np.float32)
         if getattr(self, 'bimanual', False):
             # Dataset order is [left pose, left joints, right pose, right joints], with grippers [pose, gripper,
             # joints] per arm (`gripper`: {arm: 0 open .. 1 closed}). Signs are made continuous at TCP reception,
@@ -562,6 +597,13 @@ class LeRobotPolicy:
         if self.absolute and not getattr(self, 'bimanual', False) and tcp is None:
             raise ValueError(f'{self.type} predicts absolute goals: pass the TCP observed')
         torch = self.torch
+        poses = getattr(self, 'poses', None)
+        if poses is not None:
+            from adapter.pose6d import absolute, from_quaternion_rows, quaternion_rows, relative
+
+            current = np.asarray(observation['observation.state'], dtype=float)
+            if prev is not None:  # the plan to continue, absolute quaternion poses, as the model's relative actions
+                prev = (relative(poses, from_quaternion_rows(poses, prev[0]), current), prev[1])
 
         # RTC guidance needs gradients, which inference_mode forbids
         with torch.no_grad() if self.rtc else torch.inference_mode():
@@ -581,6 +623,8 @@ class LeRobotPolicy:
             else:
                 actions = self.policy.predict_action_chunk(batch, **kwargs)
             actions = self.post(actions)[0].float().cpu().numpy().astype(np.float64)
+        if poses is not None:  # absolute quaternion poses, as every server and runtime takes plans
+            actions = quaternion_rows(poses, absolute(poses, actions, current))
         if self._zero_gripper and getattr(self, 'grippers', False):
             actions[:, [7, 15]] = 0.0  # each arm's gripper, after its pose
         elif self._zero_gripper and not getattr(self, 'bimanual', False) and actions.shape[-1] > 6:

@@ -75,6 +75,9 @@ topics:
     - /cameras/third_eye/color/image_raw_inpainted_lamb/compressed
     - /cameras/third_eye/color/image_raw_inpainted_lamb_mask/compressed
     # Policy corrections: the chunks the policy planned and when it drove the arm.
+    - /policy/both/chunk
+    - /policy/both/engaged
+    - /policy/model
     - /policy/left/chunk
     - /policy/left/engaged
     - /policy/left/attention/left
@@ -158,9 +161,8 @@ trigger:
   type: digital_io
   msg_type: baxter_core_msgs/DigitalIOState
   state_field: state
-  record: /robot/digital_io/left_button_show/state
-  success: /robot/digital_io/left_button_ok/state
-  discard: /robot/digital_io/left_button_back/state
+  # No Baxter buttons: the thumbstick runs the session, and the left navigator picks and serves the live
+  # model (training/live.py). Name record/success/discard digital_io states to use buttons too.
   screen: session  # drawn session screens; true for the image screens in assets/
   light:
     topic: /robot/digital_io/command

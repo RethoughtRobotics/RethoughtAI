@@ -86,3 +86,32 @@ def test_raw_drops_cameras_as_tcp_relative_does():
     data = CupToContainerDataset(_Base(state, actions), stats={}, cameras=[], actions='raw')
     assert 'observation.images.cam' not in data[0]
     assert 'observation.images.cam' not in data.meta.features
+
+
+@pytest.mark.parametrize('legacy', [True, False])
+def test_relative6d_gives_6d_poses_and_actions_from_the_current_pose(legacy):
+    """A bimanual quaternion dataset and its 6-D export train alike: the goal that is the current pose is the
+    identity, whichever sign its quaternion was stored with."""
+    from adapter.pose6d import Layout, rot6
+
+    layout = Layout(('left', 'right'), legacy=legacy)
+    poses = [
+        (np.array([0.6, 0.3, 0.1]), Rotation.random(random_state=1)),
+        (np.array([0.6, -0.3, 0.2]), Rotation.random(random_state=2)),
+    ]
+    pose = (lambda R: -R.as_quat()) if legacy else rot6  # a stored sign the model must not see
+    state = np.concatenate([np.r_[p, pose(R), [0.5], np.zeros(7)] for p, R in poses])
+    goal = np.concatenate([np.r_[p, pose(R), [1.0]] for p, R in poses])
+    base = _Base(
+        torch.as_tensor(state, dtype=torch.float32), torch.as_tensor(np.tile(goal, (4, 1)), dtype=torch.float32)
+    )
+    base.meta.features['observation.state']['names'] = layout.state_names()
+    base.meta.features['action']['names'] = layout.action_names()
+    wrapped = CupToContainerDataset(base, stats={}, actions='relative6d')
+    sample = wrapped[0]
+    assert wrapped.meta.features['observation.state']['shape'] == [34] and wrapped.meta.features['action']['shape'] == [
+        20
+    ]
+    assert sample['observation.state'].shape == (34,) and sample['action'].shape == (4, 20)
+    np.testing.assert_allclose(sample['action'][0], np.tile([0, 0, 0, 1, 0, 0, 0, 1, 0, 1.0], 2), atol=1e-6)
+    np.testing.assert_allclose(sample['observation.state'][3:9], rot6(poses[0][1]), atol=1e-6)

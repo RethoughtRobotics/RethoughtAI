@@ -39,6 +39,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoi
 
 from adapter.labels import apply_actions, relative_actions
 from adapter.lerobot_export import JOINTS, image_rgb
+from inference.claim import Claimed
 from inference.observation import Sampled, Stamps, seconds
 from inference.runtime import Chunk, correcting
 from inference.tensor_image import to_image
@@ -106,7 +107,7 @@ class PolicyNode:
             node.create_subscription(Bool, cfg['takeover'], lambda m: self._by_hand('takeover', m.data), 10)
         if cfg.get('steering'):
             node.create_subscription(Bool, cfg['steering'], lambda m: self._by_hand('steering', m.data), 10)
-        self.chunk_pub = node.create_publisher(RobotTrajectory, cfg['chunk'], 10)
+        self.chunk_pub = Claimed(node, node.create_publisher(RobotTrajectory, cfg['chunk'], 10))  # one server at a time
         # A nudge adapter's offset of each plan (linear: position m, angular: rotation vector rad, base axes)
         self.nudge_pub = (
             node.create_publisher(TwistStamped, cfg['nudge'], 10)

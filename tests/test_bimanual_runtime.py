@@ -847,3 +847,20 @@ def test_a_steered_cuff_keeps_the_run_and_an_unsteered_one_releases_it():
     assert rt.engaged and not rt.correcting
     node.send('/left/steering', Bool(data=False))  # the slider reached zero-g while held: now a correction
     assert rt.correcting and not rt.engaged
+
+
+def test_released_arms_get_no_path_so_the_teleop_holds_them_itself():
+    """A hold path at the measured TCP fed the arm's sag back into its command: released, no path at all."""
+    cfg = deepcopy(CFG)
+    for name in ('left', 'right'):
+        cfg['arms'][name]['path'] = f'/{name}/path'
+    rt, node = make_runtime(cfg)
+    engage(rt, node)
+    node.send(cfg['arms']['left']['home'], Empty())
+    rt._tick()
+    sent = len(node.publishers['/left/path'])
+    for _ in range(3):
+        node.time += 1.0
+        refresh(node, positions=(0.1, 0.2))
+        rt._tick()
+    assert len(node.publishers['/left/path']) == sent

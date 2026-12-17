@@ -3,20 +3,19 @@
 Frames are labels.load_episode's steps (`fps`, first to last teleop goal); at each, the cameras,
 joints and gripper take their latest message at or before it, by recording time. Per frame:
   observation.images.<key>  each configured camera, RGB
-  observation.state         TCP [x y z qx qy qz qw] (base frame), gripper (0 open .. 1 closed),
+  observation.state         TCP pose (base frame, pose6d: position and 6-D rotation), gripper (0 open .. 1 closed),
                             the arm's 7 joint angles
-  action                    the goal the teleop servo chased [x y z qx qy qz qw] (the TCP while
+  action                    the goal the teleop servo chased, a pose6d pose (the TCP while
                             the clutch was released), and the gripper trigger (0 open .. 1 closed);
                             kinesthetic (labels="measured"): the measured TCP and gripper opening
   correction.offset         (intervention, a bag of --takeover nudge) the nudge added to the policy's
                             goal: translation (m) and rotation vector (rad), base frame
   policy.plan, policy.planned  (plans) the policy's plan from this frame's observation as it ran,
-                            flattened (steps x [x y z qx qy qz qw trigger], absolute), and 1 where
+                            flattened (steps x [pose6d pose, trigger], absolute), and 1 where
                             one was made (every few frames; labels.load_plans), else zeros and 0
 Several arms (kinesthetic, bimanual): both per arm, concatenated, names prefixed with the arm.
 Both poses are absolute: a policy's chunk observed at frame t is action[t + k] relative to the TCP
-in state[t] (labels.chunk_actions), which needs both frames, so it is formed at training time.
-Quaternions are kept sign-continuous within an episode.
+in state[t] (pose6d.relative), which needs both frames, so it is formed at training time.
 """
 
 import json
@@ -30,10 +29,11 @@ import numpy as np
 import rosbag2_py
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
+from scipy.spatial.transform import Rotation
 
 from adapter.labels import load_episode, load_measured, load_plans
+from adapter.pose6d import JOINTS, POSE, Layout, rot6
 
-JOINTS = ('s0', 's1', 'e0', 'e1', 'w0', 'w1', 'w2')
 MAX_IMAGE_AGE = 0.15  # s: a frame whose image is older than this is reported (a recording stall)
 
 
@@ -122,8 +122,7 @@ def features(cameras, arms, image_shapes, gripper=True, intervention=False, plan
     With `plan_steps`, the policy's plan of that many steps as it ran (policy.plan, policy.planned).
     With `offset`, the nudge added to the policy's goal (correction.offset)."""
     arms = [arms] if isinstance(arms, str) else list(arms)
-    pose = ['x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']
-    prefix = (lambda arm: f'{arm}.') if len(arms) > 1 else (lambda arm: '')
+    layout = Layout(tuple(arms), gripper)
     f = {
         f'observation.images.{key}': {
             'dtype': 'video',
@@ -132,9 +131,7 @@ def features(cameras, arms, image_shapes, gripper=True, intervention=False, plan
         }
         for key in cameras.values()
     }
-    grip = ['gripper'] if gripper else []
-    state = [f'{prefix(a)}{n}' for a in arms for n in [f'tcp.{x}' for x in pose] + grip + [f'{a}_{j}' for j in JOINTS]]
-    action = [f'{prefix(a)}{n}' for a in arms for n in [f'goal.{x}' for x in pose] + grip]
+    state, action = layout.state_names(), layout.action_names()
     f['observation.state'] = {'dtype': 'float32', 'shape': (len(state),), 'names': state}
     f['action'] = {'dtype': 'float32', 'shape': (len(action),), 'names': action}
     if intervention:
@@ -143,7 +140,7 @@ def features(cameras, arms, image_shapes, gripper=True, intervention=False, plan
         names = ['x', 'y', 'z', 'rx', 'ry', 'rz']
         f['correction.offset'] = {'dtype': 'float32', 'shape': (6,), 'names': names}
     if plan_steps:
-        names = [f'{k}.{x}' for k in range(plan_steps) for x in ['x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'trigger']]
+        names = [f'{k}.{x}' for k in range(plan_steps) for x in [*POSE, 'trigger']]
         f['policy.plan'] = {'dtype': 'float32', 'shape': (len(names),), 'names': names}
         f['policy.planned'] = {'dtype': 'float32', 'shape': (1,), 'names': ['planned']}
     return f
@@ -475,7 +472,8 @@ def _export_episodes(
                     tcp_q = _continuous(ep.tcp_q)
                     goal_q = _continuous(ep.target_q)
                     goal_q[np.sum(goal_q * tcp_q, axis=1) < 0] *= -1  # goal in the TCP's hemisphere
-                    poses[a] = (tcp_q, goal_q)
+                    # 6-D rotations as stored; the sign-continuous quaternions only for StillRuns.
+                    poses[a] = (tcp_q, goal_q, rot6(Rotation.from_quat(tcp_q)), rot6(Rotation.from_quat(goal_q)))
             images, joints, opening, age = frame
             k += 1  # the step of eps this frame is
             opening = np.atleast_1d(opening)
@@ -490,11 +488,11 @@ def _export_episodes(
             grip_action = (lambda a: [eps[a].trigger[k]]) if gripper else (lambda a: [])
             row = {f'observation.images.{key}': img for key, img in images.items()}
             row['observation.state'] = np.concatenate([
-                np.concatenate([eps[a].tcp_p[k], poses[a][0][k], grip_state(i), joints[7 * i : 7 * i + 7]])
+                np.concatenate([eps[a].tcp_p[k], poses[a][2][k], grip_state(i), joints[7 * i : 7 * i + 7]])
                 for i, a in enumerate(arms)
             ]).astype(np.float32)
             row['action'] = np.concatenate([
-                np.concatenate([eps[a].target_p[k], poses[a][1][k], grip_action(a)]) for a in arms
+                np.concatenate([eps[a].target_p[k], poses[a][3][k], grip_action(a)]) for a in arms
             ]).astype(np.float32)
             if intervention:
                 row['intervention'] = np.array([eps[arm].intervention[k]], dtype=np.float32)
@@ -502,7 +500,11 @@ def _export_episodes(
                 nudged = eps[arm].offset
                 row['correction.offset'] = (np.zeros(6) if nudged is None else nudged[k]).astype(np.float32)
             if plans:
-                row['policy.plan'] = eps[arm].plan[k, : first.plan.shape[1]].reshape(-1)
+                plan = eps[arm].plan[k, : first.plan.shape[1]]  # (steps, [x y z qx qy qz qw trigger]), zeros if none
+                plan6 = np.zeros((len(plan), len(POSE) + 1), dtype=np.float32)
+                if eps[arm].planned[k]:
+                    plan6[:] = np.column_stack([plan[:, :3], rot6(Rotation.from_quat(plan[:, 3:7])), plan[:, 7:]])
+                row['policy.plan'] = plan6.reshape(-1)
                 row['policy.planned'] = np.array([eps[arm].planned[k]], dtype=np.float32)
             row['task'] = task
             dataset.add_frame(row)

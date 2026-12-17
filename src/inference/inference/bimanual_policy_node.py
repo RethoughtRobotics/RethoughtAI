@@ -10,9 +10,11 @@ Only the worker calls/reset the model; callbacks never wait for inference.
 
 With `inpaint`, each chunk continues the last one published (inpaint.py): its steps due while it is
 computed (the last inference time, plus a step) are frozen to the last chunk and the rest of their
-overlap is pulled toward it, so a new chunk does not disagree with the one being played. A chunk observed
-after a squeeze (a steered one, which the run plays on) starts fresh: the hand moved the arm off the last
-chunk, and continuing it from there plans a swing back to where the arm no longer is.
+overlap is pulled toward it, so a new chunk does not disagree with the one being played. After a squeeze (a
+steered one, which the run plays on) the last chunk is first moved, each arm's positions by one offset, to start
+where the arm is: the hand moved the arm off it, and continuing it unmoved plans a swing back to where the arm no
+longer is, while a fresh chunk from every observation snapped the target 2 to 21 cm at each plan while the hand
+steered (MoveCrate live, episode 5).
 """
 
 import os
@@ -27,14 +29,17 @@ from geometry_msgs.msg import PoseStamped, Transform
 from moveit_msgs.msg import RobotTrajectory
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Empty
 from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
 
 from adapter.lerobot_export import JOINTS, image_rgb
+from inference.claim import Claimed
 from inference.inpaint import soft_mask
 from inference.policy_node import image_type
 
+BLEND = 8  # steps (0.27 s at 30 Hz) over which a fresh plan leaves the arms' poses for the model's own
 STALE = 0.5
 MAX_TCP_SKEW = 0.1
 ARMS = ('left', 'right')
@@ -100,6 +105,12 @@ class BimanualPolicyNode:
         self.node, self.policy = node, policy
         self.inpaint = bool(inpaint)
         self.last = None  # (observation time, actions) of the last chunk published, for inpaint
+        self.skipped = None  # why the last step made no plan (logged, at most once a second)
+        self._planned_at = self._skip_logged_at = -np.inf
+        # Kept through the server's resets (a squeeze, its release, re-engaging): the next plan continues it, moved
+        # once to the arm after a squeeze (_known), so the torque executor's fade-in eases toward a plan that stays
+        # put. A plan older than its own length is never continued (_known), and B (home) drops it.
+        self._forget = False
         self.latency = 0.0  # s from observation to publication of the last chunk
         self.n_obs_steps = int(getattr(policy, 'n_obs_steps', 1))
         self.samples = deque(maxlen=2 * self.n_obs_steps + 2)  # (time, observation), every half step
@@ -112,6 +123,8 @@ class BimanualPolicyNode:
         self.cuffs = {arm: False for arm in ARMS}  # squeezed and not steered (BimanualRuntime's rule)
         self._squeezed = {arm: False for arm in ARMS}
         self.squeezed_at = -np.inf  # receive time of the last squeezed cuff state, for inpaint
+        self._observed_tcp = None  # each arm's TCP position at the last observation, for inpaint after a squeeze
+        self._observed_pose = None  # both arms' poses at the last observation, as one action row
         self._steering = {arm: False for arm in ARMS}
         # A checkpoint with grippers (policies.bimanual_grippers) sees each gripper's measured opening and plans it;
         # its plans carry them as joint_trajectory left_gripper/right_gripper, 0 open .. 1 closed.
@@ -152,7 +165,7 @@ class BimanualPolicyNode:
         node.create_subscription(JointState, cfg['joint_states'], self._on_joints, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         node.create_subscription(Bool, cfg['engaged'], self._on_engaged, latched)
-        self.chunk_pub = node.create_publisher(RobotTrajectory, cfg['chunk'], 10)
+        self.chunk_pub = Claimed(node, node.create_publisher(RobotTrajectory, cfg['chunk'], 10))  # one server at a time
         if self.n_obs_steps > 1:  # the frames before each observation, as the policy was trained on
             node.create_timer(self.dt / 2, self._sample)
         self.worker = threading.Thread(target=self._run, daemon=True, name='bimanual-policy')
@@ -174,6 +187,7 @@ class BimanualPolicyNode:
 
     def _on_home(self, msg):
         with self.lock:
+            self._forget = True  # the arms go home: the plan before it is no place to continue from
             self.engaged = False
             self._invalidate_locked()
 
@@ -250,6 +264,16 @@ class BimanualPolicyNode:
         self._store('joints', joints)
 
     def _ready_locked(self, now):
+        return self._unready_locked(now) is None
+
+    def _unready_locked(self, now):
+        """Why no plan can be made now (a short reason, for the log), or None when one can."""
+        if not (self.engaged or self.plan_released):
+            return 'not engaged'
+        if self._stop.is_set():
+            return 'stopping'
+        if not self.plan_released and any(self.cuffs.values()):
+            return 'cuff held'
         names = [
             *self.cameras,
             'left_tcp',
@@ -257,13 +281,20 @@ class BimanualPolicyNode:
             'joints',
             *(('left_gripper', 'right_gripper') if self.grippers else ()),
         ]
-        return (
-            (self.engaged or self.plan_released)
-            and not self._stop.is_set()
-            and (self.plan_released or not any(self.cuffs.values()))
-            and all(name in self.latest and 0 <= now - self.latest[name][1] <= STALE for name in names)
-            and abs(self.latest['left_tcp'][1] - self.latest['right_tcp'][1]) <= self.max_tcp_skew
-        )
+        missing = [name for name in names if name not in self.latest]
+        if missing:
+            return 'no ' + ', '.join(missing)
+        stale = [
+            f'{name} {now - self.latest[name][1]:.2f} s old'
+            for name in names
+            if not 0 <= now - self.latest[name][1] <= STALE
+        ]
+        if stale:
+            return 'stale: ' + ', '.join(stale)
+        skew = abs(self.latest['left_tcp'][1] - self.latest['right_tcp'][1])
+        if skew > self.max_tcp_skew:
+            return f'TCPs {skew:.2f} s apart'
+        return None
 
     def _observation(self):
         """Return (observation time, observation, generation), or None.
@@ -273,7 +304,8 @@ class BimanualPolicyNode:
         """
         with self.lock:
             t = self._now()
-            if not self._ready_locked(t):
+            self.skipped = self._unready_locked(t)
+            if self.skipped is not None:
                 return None
             generation = self.generation
             tcp_p = {arm: self.latest[f'{arm}_tcp'][0][0].copy() for arm in ARMS}
@@ -281,6 +313,11 @@ class BimanualPolicyNode:
             joints = {arm: self.latest['joints'][0][arm].copy() for arm in ARMS}
             gripper = {arm: self.latest[f'{arm}_gripper'][0] for arm in ARMS} if self.grippers else None
             obs = {key: self.latest[key][0].copy() for key in self.cameras}
+            self._observed_tcp = tcp_p
+            # Each arm's pose as an action ([p3, q4(, gripper)], the labels' TCP hemisphere), for a fresh plan's start.
+            self._observed_pose = np.concatenate([
+                np.r_[tcp_p[arm], tcp_q[arm], [gripper[arm]] if self.grippers else []] for arm in ARMS
+            ])
         state = np.asarray(self.policy.state(tcp_p, tcp_q, gripper, joints), dtype=np.float32)
         if state.shape != ((30,) if self.grippers else (28,)) or not np.isfinite(state).all():
             return None
@@ -297,7 +334,8 @@ class BimanualPolicyNode:
         if self._reset_generation != generation:
             self.policy.reset()
             self._reset_generation = generation
-            self.last = None
+            if self._forget:
+                self.last, self._forget = None, False
         observed = self._observation()
         if observed is None:
             return False
@@ -309,7 +347,13 @@ class BimanualPolicyNode:
                 or not self._ready_locked(self._now())
             ):
                 return False
-        known = self._known(t) if self.inpaint else None
+        known = self._known(t, self._observed_tcp) if self.inpaint else None
+        if self.inpaint and known is None and self._observed_pose is not None:
+            # No plan to continue (the first, or one dropped by a squeeze or its release): start from where the arms
+            # are, not wherever the model's first step lands; the arm would lunge there.
+            # Held over BLEND steps with weights falling from 1 to 0, so the plan leaves the arm smoothly: one pinned
+            # step left the model's second step wherever its own plan began, a one-step lurch.
+            known = np.repeat(self._observed_pose[None, :], BLEND, axis=0), soft_mask(BLEND, 1, BLEND)
         history = self._history(t) if self.n_obs_steps > 1 else ()
         actions = self.policy(obs, prev=known, history=history)  # RAW absolute [left p3,q4, right p3,q4]
         published = self._publish(t, actions, generation)
@@ -335,18 +379,37 @@ class BimanualPolicyNode:
                 history.append(nearest[1])
         return history
 
-    def _known(self, t):
+    def _known(self, t, tcp=None):
         """(known, weights) for a chunk observed at t: the last chunk at t, t + dt, ... while it lasts,
-        frozen over the steps due before this one can be published, None without a last chunk or after a
-        squeeze since it was observed."""
-        if self.last is None or self.squeezed_at >= self.last[0]:
+        frozen over the steps due before this one can be published; after a squeeze since it was observed, moved
+        to start at each arm's TCP (`tcp`, arm: position, at t). None without a last chunk, or after a squeeze
+        without `tcp`."""
+        squeezed = self.last is not None and self.squeezed_at >= self.last[0]
+        if self.last is None or squeezed and tcp is None:
             return None
         t0, last = self.last
         steps = (t - t0) / self.dt + np.arange(len(last))
         steps = steps[steps <= len(last) - 1]
-        if len(steps) == 0:
-            return None
+        if len(steps) == 0:  # a plan was missed: the runtime holds the last one's end, so the next leaves from there
+            return None if squeezed else (np.repeat(last[-1:], BLEND, axis=0), soft_mask(BLEND, 1, BLEND))
         known = np.stack([np.interp(steps, np.arange(len(last)), last[:, j]) for j in range(last.shape[1])], axis=1)
+        if squeezed:  # each arm's action is [position 3, quaternion 4(, gripper)]: positions move, the rest stays
+            per = known.shape[1] // len(ARMS)
+            for i, arm in enumerate(ARMS):
+                known[:, i * per : i * per + 3] += np.asarray(tcp[arm], dtype=float) - known[0, i * per : i * per + 3]
+                if self._observed_pose is not None:
+                    # Turned as the hand left the wrist: a plan keeping its old orientation snapped the wrist
+                    # back after every release. The plan's rotations, relative to its first, now start there.
+                    q = slice(i * per + 3, i * per + 7)
+                    observed = Rotation.from_quat(self._observed_pose[q])
+                    turned = (
+                        observed * Rotation.from_quat(known[0, q]).inv() * Rotation.from_quat(known[:, q])
+                    ).as_quat()
+                    turned[turned @ self._observed_pose[q] < 0] *= -1  # the observed TCP's hemisphere, as exported
+                    known[:, q] = turned
+                if self.grippers and self._observed_pose is not None:
+                    # The gripper as the hand left it: a cuff button's close is the correction, not the plan's open.
+                    known[:, i * per + 7] = self._observed_pose[i * per + 7]
         frozen = int(np.ceil(self.latency / self.dt)) + 1
         return known, soft_mask(len(known), frozen, len(known))
 
@@ -358,8 +421,10 @@ class BimanualPolicyNode:
             if self._stop.is_set():
                 return
             started = time.monotonic()
+            published = False
             try:
-                self._step()
+                self.skipped = None
+                published = self._step()
             except Exception as exc:
                 if device_lost(exc):
                     # The CUDA context is gone (e.g. "unspecified launch failure", NVIDIA Xid 45): every
@@ -369,8 +434,16 @@ class BimanualPolicyNode:
                     os._exit(75)
                 # A failed model must not kill the worker or preserve its history.
                 self._reset_generation = -1
-                self.node.get_logger().warning(f'bimanual inference rejected: {exc}')
-            next_start = started + self.every * self.dt
+                self.skipped = f'inference failed: {exc}'
+            if published:
+                self._planned_at = started
+                next_start = started + self.every * self.dt
+                continue
+            # A missed plan leaves the arm on the end of the last one: try again next step, not a period later.
+            next_start = started + self.dt
+            if self.skipped not in (None, 'not engaged') and started - self._skip_logged_at >= 1.0:
+                self._skip_logged_at = started
+                self.node.get_logger().warning(f'no plan for {started - self._planned_at:.2f} s: {self.skipped}')
 
     def close(self):
         """Request worker exit without joining/blocking a ROS callback."""
@@ -435,12 +508,13 @@ class BimanualPolicyNode:
         # that has returned can never be followed by this generation's output.
         with self.lock:
             now = self._now()
-            if (
-                generation != self.generation
-                or not self._ready_locked(now)
-                or not 0 <= now - t <= STALE
-                or self._stop.is_set()
-            ):
+            self.skipped = (
+                'reset during inference'
+                if generation != self.generation
+                else self._unready_locked(now)
+                or (f'inference took {now - t:.2f} s' if not 0 <= now - t <= STALE else None)
+            )
+            if self.skipped is not None:
                 return False
             self.chunk_pub.publish(msg)
         return True

@@ -6,6 +6,8 @@ import time
 
 import click
 
+RECORDING_TOPIC = '/recorder/recording'  # std_msgs/Bool, latched: True while an episode records
+
 
 class KeyboardTrigger:
     """Maps configurable keys to start/stop, save, and discard actions."""
@@ -85,13 +87,24 @@ class RecorderTriggerNode:
             self._light = self._light_name = self._OutputCmd = None
 
         self._last_press = -float('inf')
+        # Whether an episode records, latched for others (the live window engages a policy by it). The light is
+        # not that signal: policy servers drive the same light.
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+        from std_msgs.msg import Bool
+
+        self._Bool = Bool
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._recording_pub = self._node.create_publisher(Bool, RECORDING_TOPIC, latched)
+        self._recording_pub.publish(Bool(data=False))
 
         def sub(topic, fn):
             self._node.create_subscription(IOState, topic, self._press(fn, state_field), 10)
 
-        sub(trig['record'], self._toggle)
-        sub(trig['success'], success_evt.set)
-        sub(trig['discard'], discard_evt.set)
+        # Optional: Baxter's buttons may be left to others (the live window's model selector), the thumbstick
+        # running the session alone.
+        for key, fn in (('record', self._toggle), ('success', success_evt.set), ('discard', discard_evt.set)):
+            if trig.get(key):
+                sub(trig[key], fn)
 
         # Optional home button (a std_msgs/Empty, e.g. libsurvive_ros2 /vive/{hand}/b_button): it
         # sends the arm home and stops recording, as it stops a policy rollout (inference.runtime).
@@ -162,6 +175,7 @@ class RecorderTriggerNode:
                 return
             self._recording = on
             self._set_light(on)
+            self._recording_pub.publish(self._Bool(data=on))
             (self._start_evt if on else self._stop_evt).set()
 
     def _toggle(self):
@@ -173,6 +187,7 @@ class RecorderTriggerNode:
         with self._lock:
             self._recording = False
             self._set_light(False)
+            self._recording_pub.publish(self._Bool(data=False))
 
     def _on_pad(self, topic, direction):
         if direction != self._pad[topic][0]:

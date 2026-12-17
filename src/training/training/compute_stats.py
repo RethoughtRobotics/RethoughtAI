@@ -18,6 +18,8 @@ import torch
 from lerobot.datasets import LeRobotDataset
 from tqdm import tqdm
 
+from adapter.pose6d import RELATIVE, Layout, model_rows
+
 from .transforms import state_to_17d_np, tcp_relative_np
 from .wrapped_dataset import ACTIONS, split_episodes
 
@@ -58,10 +60,6 @@ def compute_stats(
     """
     if actions not in ACTIONS:
         raise ValueError(f'actions {actions!r}: one of {ACTIONS}')
-    if actions == 'raw':
-        to_state, to_action = (lambda state: state), (lambda chunk, state: chunk)
-    else:
-        to_state, to_action = state_to_17d_np, tcp_relative_np
     print(f'Loading {repo_id} (root={dataset_dir})')
     dataset = LeRobotDataset(
         repo_id=repo_id,
@@ -69,6 +67,14 @@ def compute_stats(
         episodes=episodes,  # None: every episode
         video_backend=video_backend,
     )
+    if actions == 'raw':
+        to_state, to_action = (lambda state: state), (lambda chunk, state: chunk)
+    elif actions == RELATIVE:
+        layout = Layout.of(dataset.meta.features['observation.state']['names'])
+        to_state = lambda state: model_rows(layout, state)[0]  # noqa: E731
+        to_action = lambda chunk, state: model_rows(layout, state, chunk)[1]  # noqa: E731
+    else:
+        to_state, to_action = state_to_17d_np, tcp_relative_np
     print(
         f'Training episodes: {len(episodes) if episodes is not None else dataset.meta.total_episodes} / '
         f'{dataset.meta.total_episodes} total'
@@ -167,8 +173,8 @@ if __name__ == '__main__':
     parser.add_argument(
         '--actions',
         choices=ACTIONS,
-        default='tcp_relative',
-        help='tcp_relative: the one-arm CupToContainer layout, transformed; raw: as stored',
+        default=RELATIVE,
+        help=f'{RELATIVE}: adapter.pose6d, every dataset from now on; tcp_relative: the one-arm cup layout; raw: as stored',
     )
     args = parser.parse_args()
     from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata

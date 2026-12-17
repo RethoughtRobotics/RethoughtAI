@@ -67,3 +67,4 @@ scripts/push_pusht_to_quest.sh
 
 # The GPU machine for scripts/server: names a private machine (template server.example.yaml)
 server.yaml
+server.live.yaml

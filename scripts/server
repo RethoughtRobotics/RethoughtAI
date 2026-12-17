@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The policy server on a GPU machine: this machine keeps the runtime and the arm, the server gets the
 # cameras as JPEG through an SSH tunnel to the local Zenoh router and publishes chunks back.
-# Settings: server.yaml (the machine, its paths and GPU; template server.example.yaml); edit it to switch servers.
+# Settings: server.yaml (the machine, its paths and GPU; template server.example.yaml), or the file RAI_SERVER_SETTINGS
+# names. MODEL is a local checkpoint (copied over) or a path already on the server or a Hub repo (served as named).
 # With `docker: true` the machine needs no ROS: it serves in the Dockerfile.serve image, built there from the synced
 # source (cached after the first build).
 # Usage: scripts/server up MODEL CONFIG [HOST] [--revision R]   sync, tunnel, cameras, serve
@@ -12,7 +13,7 @@
 
 set -eo pipefail
 cd "$(dirname "$0")/.."
-SETTINGS=server.yaml
+SETTINGS=${RAI_SERVER_SETTINGS:-server.yaml}  # another settings file serves on another machine (training/live.py)
 MARKER="${XDG_RUNTIME_DIR:-/tmp}/rai_server"
 COMPRESS="${BAXTER_WS:-$(realpath ../baxter_sdk)}/scripts/compress_images.py"
 SESSION=rai_serve
@@ -29,7 +30,7 @@ PY
 load_settings() {
     REPO=$(setting repo) MODELS=$(setting models) GPU=$(setting gpu) DOCKER=$(setting docker)
     TUNNEL=$(setting tunnel_port) ROUTER=$(setting router_port) TOLERANCE=$(setting clock_tolerance)
-    SETUP=$(setting setup) HF=$(setting hf_home)
+    SETUP=$(setting setup) HF=$(setting hf_home) UV=$(setting uv)
 }
 IMAGE=rai-serve
 RELAY_SESSION=rai_relay
@@ -78,7 +79,12 @@ ssh.kill()
 rtt, offset = min(samples)
 print(f'Clock offset to the server: {offset * 1000:.1f} ms (round trip {rtt * 1000:.1f} ms)')
 if abs(offset) > tolerance:
-    sys.exit(f'Too far apart. Set this clock: sudo date -s "@$(ssh {host} date +%s.%N)"')
+    # NTP may be blocked here while ssh is not: set this clock to the server's (sudo -n: only where a sudoers rule
+    # allows /usr/bin/date -s without a password), else say how.
+    fix = subprocess.run(['sudo', '-n', '/usr/bin/date', '-s', f'@{time.time() + offset:.6f}'], capture_output=True)
+    if fix.returncode:
+        sys.exit(f'Too far apart. Set this clock: sudo date -s "@$(ssh {host} date +%s.%N)"')
+    print(f'Set this clock to the server\'s ({offset * 1000:+.1f} ms)')
 PY
 }
 
@@ -115,7 +121,12 @@ up() {
     tunnel
     remote "mkdir -p $REPO/configs $MODELS"
     CLEAN=1 push src "$REPO/src"
-    is_docker && docker_prepare  # after the source, which the image is built from
+    if is_docker; then
+        docker_prepare  # after the source, which the image is built from
+    else  # the environment this checkout locks (lerobot fork included); quick when it is already in sync
+        push . "$REPO" pyproject.toml uv.lock
+        remote "cd $REPO && ${UV:-uv} sync --frozen --inexact -q"  # --inexact: packages added there by hand stay
+    fi
     if [[ -d "$model" ]]; then
         remote_model=$MODELS/$(basename "$(dirname "$model")")/$(basename "$model")
         remote "mkdir -p $remote_model"
