@@ -16,6 +16,9 @@ trainer_set:
   train.replay: 0.0
   train.warmup_steps: 500
   train.save_freq: 500
+  # Each DataLoader worker decodes about 44 samples/s on about 1.4 cores; the GPU takes about 906 samples/s at
+  # batch 96, so 32 keep it fed with room to spare, on about 45 of the machine's 128 cores.
+  train.num_workers: 32
   train.live_nonstop: true
   train.live_dir: $RUN_DIR/live
   train.no_ckpt_push: true
