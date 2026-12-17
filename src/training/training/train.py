@@ -35,12 +35,10 @@ import torch
 # Local task modules (transforms, wrapped_dataset, compute_stats)
 from lerobot.datasets import LeRobotDataset, LeRobotDatasetMetadata
 from lerobot.datasets.sampler import EpisodeAwareSampler
-from lerobot.policies.act.configuration_act import ACTConfig
 from lerobot.policies.factory import make_policy, make_pre_post_processors
 from lerobot.policies.multi_task_dit.configuration_multi_task_dit import MultiTaskDiTConfig
 from lerobot.policies.multi_task_dit.vision_encoders import VISION_RECIPES, pixel_stats
 from lerobot.policies.smolvla.configuration_smolvla import SmolVLAConfig
-from lerobot.policies.vita.configuration_vita import VitaConfig
 from lerobot.utils.collate import lerobot_collate_fn
 from lerobot.utils.random_utils import set_seed
 
@@ -113,35 +111,12 @@ def select_state_stats(stats: dict, dims: list[int]) -> dict:
     return out
 
 
-DEFAULT_CHUNK_SIZE = {'act': 100, 'smolvla': 50, 'multi_task_dit': 32, 'vita': 32}
+DEFAULT_CHUNK_SIZE = {'smolvla': 50, 'multi_task_dit': 32}
 FPS = 25
 
 
 def build_policy_config(policy_type: str, chunk_size: int):
-    if policy_type == 'act':
-        return ACTConfig(
-            input_features=None,
-            output_features=None,
-            n_obs_steps=1,
-            chunk_size=chunk_size,
-            n_action_steps=1,  # runtime ensembles with coeff=0.01
-            vision_backbone='resnet18',
-            pretrained_backbone_weights='ResNet18_Weights.IMAGENET1K_V1',
-            dim_model=512,
-            n_heads=8,
-            dim_feedforward=3200,
-            n_encoder_layers=4,
-            n_decoder_layers=1,
-            use_vae=True,
-            latent_dim=32,
-            kl_weight=10.0,
-            normalization_mapping={
-                'VISUAL': 'MEAN_STD',
-                'STATE': 'MEAN_STD',
-                'ACTION': 'MEAN_STD',
-            },
-        )
-    elif policy_type == 'smolvla':
+    if policy_type == 'smolvla':
         return SmolVLAConfig(
             input_features=None,
             output_features=None,
@@ -186,17 +161,6 @@ def build_policy_config(policy_type: str, chunk_size: int):
             image_resize_shape=(240, 240),
             image_crop_shape=(224, 224),
             image_crop_is_random=True,
-        )
-    elif policy_type == 'vita':
-        # Upstream defaults (flare/configs/policy/vita.yaml); horizons scaled for 25 fps:
-        # predict 32 steps (1.28 s), execute 16 (0.64 s). Cameras are resized to 240x320 and
-        # cropped to 224x308, as in the AV-ALOHA task configs.
-        return VitaConfig(
-            input_features=None,
-            output_features=None,
-            n_obs_steps=1,
-            horizon=chunk_size,
-            n_action_steps=chunk_size // 2,
         )
     else:
         raise ValueError(f'Unknown policy_type: {policy_type}')
@@ -386,7 +350,7 @@ def load_optimizer_state(optimizer: torch.optim.Optimizer, state: dict) -> None:
 
 
 def build_optimizer(policy_type: str, policy: torch.nn.Module, steps: int):
-    if policy_type in ('multi_task_dit', 'vita'):
+    if policy_type == 'multi_task_dit':
         # The policy's own presets: AdamW + cosine schedule (DiT: CLIP vision encoder at 0.1x LR).
         cfg = policy.config
         optimizer = torch.optim.AdamW(
@@ -1685,7 +1649,7 @@ def live_rounds(
 
 def parse_args():
     p = argparse.ArgumentParser(description='Train ACT or SmolVLA on CupToContainer')
-    p.add_argument('--policy_type', choices=['act', 'smolvla', 'multi_task_dit', 'vita'], required=True)
+    p.add_argument('--policy_type', choices=['smolvla', 'multi_task_dit'], required=True)
     p.add_argument('--dataset_repo_id', required=True, help='e.g. andnetdeboer/BlueCupToContainer')
     p.add_argument(
         '--dataset_dir', default=None, help='Local dataset root; defaults to the HF cache (downloads if missing)'

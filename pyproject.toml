@@ -16,7 +16,7 @@ dependencies = [
     "scipy",
     "forge-robotics",
     "huggingface-hub",
-    "lerobot[dataset,smolvla,multi-task-dit,groot]>=0.6.1",
+    "lerobot[dataset,smolvla,multi-task-dit]>=0.6.1",
     "torch",
     "torchvision",
 ]
@@ -26,7 +26,6 @@ record    = "recorder.cli:main"
 adapt     = "adapter.cli:main"
 inference = "inference.cli:main"
 train     = "training.train:main"
-ttt       = "ttt.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = [
@@ -34,7 +33,6 @@ packages = [
     "src/adapter/adapter",
     "src/inference/inference",
     "src/training/training",
-    "src/ttt/ttt",
 ]
 
 # CUDA 12.8 torch: runs on NVIDIA driver >= 525; PyPI's CUDA 13 build needs >= 580
