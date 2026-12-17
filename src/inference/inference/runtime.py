@@ -68,6 +68,7 @@ from std_msgs.msg import Bool, Empty, Float32
 from std_srvs.srv import SetBool
 
 from adapter.labels import apply_actions
+from inference.claim import Owner
 
 TCP_STALE = 0.2  # s, as the teleop's stale target
 APPROACH_SPEED = (0.05, np.radians(15.0))  # m/s, rad/s toward a policy's start pose
@@ -234,6 +235,7 @@ class Runtime:
             node.create_subscription(PoseStamped, deadman['alive'], lambda m: setattr(self, 'alive', self._now()), 10)
         if policy is None:
             node.create_subscription(RobotTrajectory, cfg['chunk'], self._on_chunk, 10)
+            self.source = Owner(node)  # one source of chunks: the newest policy server (claim.py)
         node.create_service(SetBool, cfg['engage'], self._on_engage)
         if cfg.get('home'):
             node.create_subscription(Empty, cfg['home'], self._on_home, 10)
@@ -310,6 +312,8 @@ class Runtime:
             self._log('B: stopped, gripper open; engage again to start fresh')
 
     def _on_chunk(self, msg):
+        if not self.source.accepts(msg):
+            return
         t0 = msg.joint_trajectory.header.stamp
         t0 = t0.sec + t0.nanosec * 1e-9
         points = msg.multi_dof_joint_trajectory.points
