@@ -243,32 +243,12 @@ inference:
     alive: /vive/right/target  # released when that controller is no longer tracked
   # Per checkpoint type: inference every `every` steps, chunk merge (runtime.py), optional RTC.
   policies:
-    act:
-      every: 1
-      # held-out, vs the demonstrator's goal: 100 / +0.01 (ACT paper) 95 mm off; 30 / -0.05 65 mm,
-      # with 99th-percentile steps 10 -> 16 mm. Newest-favouring, last 1.2 s: reacts sooner.
-      merge: {type: ensemble, coeff: -0.05, horizon: 30}
     smolvla:
       every: 10
       merge: {type: latest}
       overrides: {num_steps: 10}  # flow steps; 5 matched 10's held-out error, ~170 ms faster
       # execution_horizon > inference delay in steps (~13 next to the sim), or chunks seam
       rtc: {execution_horizon: 25, max_guidance_weight: 10.0}
-    vita:
-      # chunks of 16 (of a 32-step plan); ~25 ms on the laptop GPU, so every step, merged as ACT
-      every: 1
-      merge: {type: ensemble, coeff: -0.05}
-    vita_absolute:
-      # Kinesthetic cup checkpoints: raw 15-D state, 8-D absolute pose + gripper.
-      # Replan every 16 frames (0.64 s). Publish all 32 trained targets to cover inference latency:
-      # returning only 16 ends at 0.60 s and would leave a gap before the next chunk arrives.
-      # No RTC and no extra lead: lead640ms already learned its 16-frame label shift.
-      # ramp: each new chunk crossfades in over 10 steps (0.4 s) within the 16-step overlap. With
-      # latest, a new chunk disagreeing with the last one about now (up to 17 mm on the robot) was a
-      # step in the plan, played as a joint setpoint jump (27 in 59 s, 2026-10-20 RealPolicy).
-      every: 16
-      merge: {type: ramp, ramp: 10}
-      overrides: {n_action_steps: 32}
     multi_task_dit:
       # chunks of 24 (of a 32-step plan) from the last 2 steps; ~100 ms on the laptop GPU (10 DDPM
       # steps), so every 4 steps, ensembled. Offline on episode 4 it matches VITA's error.
@@ -290,12 +270,6 @@ inference:
       every: 4
       merge: {type: ensemble, coeff: -0.05}
       overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
-    groot:
-      # GR00T N1.7 3B: absolute goals in chunks of 16 (no RTC: it continues TCP-relative chunks).
-      # Needs a GPU with ~10 GB (bf16); the laptop's 4 GB can't hold it, and on the CPU (fp32) it
-      # takes ~6 s a chunk, longer than the 0.64 s chunk lasts. Untuned: every and merge as VITA's.
-      every: 4
-      merge: {type: ensemble, coeff: -0.05}
   # --replay
   chunk_size: 100
   n_action_steps: 1
