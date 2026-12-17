@@ -78,7 +78,6 @@ topics:
     - /policy/both/chunk
     - /policy/both/engaged
     - /policy/model
-    - /live/chunk  # the live window's served model (training/live.py)
     - /policy/left/chunk
     - /policy/left/engaged
     - /policy/left/attention/left

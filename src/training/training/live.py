@@ -54,7 +54,6 @@ MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the poli
 RECORDING = '/recorder/recording'  # recorder.trigger.RECORDING_TOPIC: latched, True while an episode records
 ENGAGE = '/policy/both/engage'
 SERVER_LOAD = 180.0  # s, the most a served model may take to load before the window calls the load failed
-LIVE_CHUNK = '/live/chunk'  # the served model's plans (recorded with the rollouts: configs/baxter.yaml)
 HOME = '/vive/right/b_button'  # B: the policy lets go of the robot until the next rollout starts (the model stays)
 THUMB = 300  # px wide
 FONT = ('DejaVu Sans', 11)
@@ -860,7 +859,6 @@ class App:
         cfg = yaml.safe_load((AI / self.cfg['serve_config']).read_text())
         cfg['inference'].pop('episodes', None)
         cfg['inference']['task'] = self.sender.session.replace('_', ' ')  # the prompt this session's episodes carry
-        cfg['inference']['chunk'] = LIVE_CHUNK  # its own plan topic: another session's server never reaches it
         path = self.run / 'serve.yaml'
         path.write_text(yaml.safe_dump(cfg, sort_keys=False))
         return path
