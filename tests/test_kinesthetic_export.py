@@ -12,12 +12,12 @@ SHAPES = {'left': (400, 640, 3)}
 
 def test_one_arm_keeps_its_names_and_two_arms_are_prefixed():
     one = features({'/cam': 'left'}, 'left', SHAPES)
-    assert one['observation.state']['shape'] == (15,) and one['action']['names'][0] == 'goal.x'
+    assert one['observation.state']['shape'] == (17,) and one['action']['names'][0] == 'goal.x'
     two = features({'/cam': 'left'}, ['left', 'right'], SHAPES)
-    assert two['observation.state']['shape'] == (30,) and two['action']['shape'] == (16,)
-    assert two['action']['names'][8] == 'right.goal.x' and two['observation.state']['names'][8] == 'left.left_s0'
+    assert two['observation.state']['shape'] == (34,) and two['action']['shape'] == (20,)
+    assert two['action']['names'][10] == 'right.goal.x' and two['observation.state']['names'][10] == 'left.left_s0'
     tools = features({'/cam': 'left'}, ['left', 'right'], SHAPES, gripper=False)  # hands holding tools
-    assert tools['observation.state']['shape'] == (28,) and tools['action']['shape'] == (14,)
+    assert tools['observation.state']['shape'] == (32,) and tools['action']['shape'] == (18,)
     assert 'gripper' not in ' '.join(tools['action']['names'] + tools['observation.state']['names'])
 
 
