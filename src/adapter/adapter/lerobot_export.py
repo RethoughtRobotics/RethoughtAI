@@ -245,10 +245,23 @@ def recorded(session):
     return sorted(episodes, key=lambda d: int(d.name.split('_')[1]))
 
 
+def recording(episode):
+    """Which recording `episode` holds: its bag's metadata.yaml time (ns), or None when there is none (discarded).
+    A discarded episode's name is reused by the next recording, so the name alone does not say."""
+    try:
+        return (Path(episode) / 'metadata.yaml').stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
 def exported(shards, episode):
-    """The summary of `episode`'s finished shard, or None."""
+    """The summary of `episode`'s finished shard, or None, also when the shard was made from an earlier recording
+    under the same name. Shards written before `recording` was kept are taken as they are."""
     done = Path(shards) / episode.name / SHARD_DONE
-    return json.loads(done.read_text()) if done.exists() else None
+    if not done.exists():
+        return None
+    item = json.loads(done.read_text())
+    return item if item.get('recording', recording(episode)) == recording(episode) else None
 
 
 def _export_shard(episode, shards, repo_id, args):
@@ -256,11 +269,25 @@ def _export_shard(episode, shards, repo_id, args):
     import shutil
 
     root = Path(shards) / episode.name
-    if root.exists():  # an interrupted earlier try
+    if root.exists():  # an interrupted earlier try, or an earlier recording under this name
         shutil.rmtree(root)
+    made_from = recording(episode)
     (item,) = _export_episodes([episode], root=root, log=print, repo_id=f'{repo_id}_{episode.name}', **args)
-    (root / SHARD_DONE).write_text(json.dumps(item))
+    if recording(episode) != made_from:  # discarded (or replaced) while it was read: not this shard's to keep
+        shutil.rmtree(root, ignore_errors=True)
+        raise FileNotFoundError(f'{episode.name} was discarded while it was exported')
+    (root / SHARD_DONE).write_text(json.dumps({**item, 'recording': made_from}))
     return item
+
+
+def _export_or_report(episode, shards, repo_id, args):
+    """_export_shard for the watcher: (item, None), or (None, why) instead of raising. One episode must never stop the
+    session's export: a discard races its export (the recorder writes the bag's metadata, then deletes the folder)."""
+    try:
+        return _export_shard(episode, shards, repo_id, args), None
+    except Exception as e:  # noqa: BLE001  reported, and the watcher goes on
+        why = 'discarded' if recording(episode) is None else f'{type(e).__name__}: {e}'
+        return None, why
 
 
 def _lower_priority():
@@ -377,7 +404,8 @@ def export(
     )
     shards = Path(str(root) + '.shards')
     shards.mkdir(parents=True, exist_ok=True)
-    one = partial(_export_shard, shards=shards, repo_id=repo_id, args=args)
+    one = partial(_export_or_report if watch else _export_shard, shards=shards, repo_id=repo_id, args=args)
+    failed = {}  # episode: the recording that failed to export; tried again only once that changes
     lock = watch_alone(shards) if watch else None  # noqa: F841  held until this process ends
     if watch:
         _lower_priority()
@@ -391,9 +419,16 @@ def export(
             else nullcontext()
         ) as pool:
             while True:
-                todo = [e for e in recorded(session) if exported(shards, e) is None]
-                for e, item in zip(todo, (pool.map if pool else map)(one, todo)):
-                    log(f'{e.name}: {item["frames"]} frames')
+                todo = [e for e in recorded(session) if exported(shards, e) is None and failed.get(e) != recording(e)]
+                for e, result in zip(todo, (pool.map if pool else map)(one, todo)):
+                    item, why = result if watch else (result, None)
+                    if item is not None:
+                        log(f'{e.name}: {item["frames"]} frames')
+                    elif why == 'discarded':
+                        log(f'{e.name}: discarded while it was exported, skipped')
+                    else:
+                        failed[e] = recording(e)
+                        log(f'{e.name}: not exported ({why}); tried again if it is recorded again')
                 if not watch:
                     break
                 time.sleep(WATCH_POLL)

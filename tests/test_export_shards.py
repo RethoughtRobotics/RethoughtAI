@@ -91,3 +91,56 @@ def test_watch_exports_new_episodes_until_ctrl_c_then_joins_and_keeps_shards(tmp
     assert fake_export['exported'] == ['episode_000', 'episode_001', 'episode_002']
     assert fake_export['joined'] == ['episode_000', 'episode_001', 'episode_002']
     assert (tmp_path / 'ds.shards' / 'episode_002' / lerobot_export.SHARD_DONE).exists()  # kept for a rerun
+
+
+def test_a_new_recording_under_a_discarded_episodes_name_is_exported_again(tmp_path, fake_export):
+    """The recorder reuses a discarded episode's name: its shard is the old take's, not this one's."""
+    import os
+
+    session, shards = tmp_path / 's', tmp_path / 'shards'
+    ep = _episode(session, 0)
+    lerobot_export._export_shard(ep, shards, 'r', {})
+    assert lerobot_export.exported(shards, ep) is not None
+    t = (ep / 'metadata.yaml').stat().st_mtime_ns + 10**9
+    os.utime(ep / 'metadata.yaml', ns=(t, t))  # discarded and recorded again under the same name
+    assert lerobot_export.exported(shards, ep) is None
+
+
+def test_a_shard_from_before_recordings_were_kept_is_reused(tmp_path, fake_export):
+    session, shards = tmp_path / 's', tmp_path / 'shards'
+    ep = _episode(session, 0)
+    (shards / ep.name).mkdir(parents=True)
+    (shards / ep.name / lerobot_export.SHARD_DONE).write_text(json.dumps({'source': ep.name, 'frames': 3}))
+    assert lerobot_export.exported(shards, ep)['frames'] == 3
+
+
+def test_an_episode_discarded_while_exported_is_skipped_not_fatal(tmp_path, monkeypatch):
+    """Pump_Up_Ballon: the discard deleted episode_000 as the watcher read it, and the watcher died with it."""
+    import shutil
+
+    session, shards = tmp_path / 's', tmp_path / 'shards'
+    ep = _episode(session, 0)
+
+    def export_episodes(episodes, root, log, repo_id, **args):
+        shutil.rmtree(episodes[0])  # the discard
+        raise RuntimeError('No storage could be initialized for the input URI')
+
+    monkeypatch.setattr(lerobot_export, '_export_episodes', export_episodes)
+    item, why = lerobot_export._export_or_report(ep, shards, 'r', {})
+    assert item is None and why == 'discarded'
+    assert not (shards / ep.name / lerobot_export.SHARD_DONE).exists()
+
+
+def test_a_broken_episode_is_reported_and_the_rest_still_export(tmp_path, monkeypatch):
+    session, shards = tmp_path / 's', tmp_path / 'shards'
+    bad, good = _episode(session, 0), _episode(session, 1)
+
+    def export_episodes(episodes, root, log, repo_id, **args):
+        if episodes[0] == bad:
+            raise ValueError('a corrupt bag')
+        root.mkdir(parents=True)
+        return [{'source': episodes[0].name, 'frames': 5}]
+
+    monkeypatch.setattr(lerobot_export, '_export_episodes', export_episodes)
+    assert lerobot_export._export_or_report(bad, shards, 'r', {})[1].startswith('ValueError')
+    assert lerobot_export._export_or_report(good, shards, 'r', {})[0]['frames'] == 5
