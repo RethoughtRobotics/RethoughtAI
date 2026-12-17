@@ -144,6 +144,7 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
         trig, config, start_evt, stop_evt, success_evt, discard_evt, viz, session_dir.name
     )
     trigger.start()
+    tail = _stream_tail(config) if ros_started else None
 
     def folder():
         """Where the next episode goes: SESSION, or SESSION/rollouts in the live window's policy mode (a rollout,
@@ -182,10 +183,17 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             click.echo(f'[episode {episode:03d}] Recording. Press record again to stop.')
 
             stop_evt.wait()
+            stopped_ns = time.time_ns()  # camera stamps are this clock
             # Only a save/discard made after stopping counts, not one pressed while recording.
             success_evt.clear()
             discard_evt.clear()
             length = time.monotonic() - started
+            if tail is not None:  # frames captured before stop that a delayed stream has not published yet
+                for topic in tail.wait_past(stopped_ns):
+                    click.secho(
+                        f'{topic} had not caught up {tail.limit:.0f} s after stop: its last frames are missing.',
+                        fg='yellow',
+                    )
             bag.stop()  # the episode ends at stop, not when it is saved or discarded
             if screen:
                 screen.decide(length, bag.frames(image_topic))
@@ -232,6 +240,21 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             import rclpy
 
             rclpy.shutdown()
+
+
+def _stream_tail(config):
+    """A StreamTail on its own spinning node for the config's capture-time image topics, or None without any."""
+    if not any(i.get('time') == 'capture' for i in config['topics'].get('images', [])):
+        return None
+    import rclpy
+
+    from recorder.tail import attach
+    from recorder.trigger import _spin_node
+
+    node = rclpy.create_node('rai_recorder_tail')
+    tail = attach(node, config, lambda topic: recording_topic(config, topic))
+    threading.Thread(target=_spin_node, args=(node,), daemon=True).start()
+    return tail
 
 
 def _warn_unpublished(topics, wait=3.0):
