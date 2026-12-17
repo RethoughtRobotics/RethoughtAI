@@ -230,6 +230,14 @@ class CorrectionFrames(torch.utils.data.Dataset):
         return sample
 
 
+def image_shape(text: str) -> tuple[int, int]:
+    """(h, w) from "SIDE" (a square) or "HxW"."""
+    parts = [int(x) for x in str(text).lower().split('x')]
+    if len(parts) not in (1, 2) or min(parts) <= 0:
+        raise ValueError(f'image size {text!r}: SIDE or HxW')
+    return (parts[0], parts[-1])
+
+
 def resize_frames(x: torch.Tensor, h: int, w: int) -> torch.Tensor:
     """Frames (..., c, H, W) resized to (h, w) the way the policy's ResizeWithPad resizes (bilinear, antialiased),
     keeping uint8 frames uint8."""
@@ -621,7 +629,7 @@ def train(args):
             if args.vision_model:  # another size of the recipe's backbone family, e.g. DINOv3 ViT-S+/16
                 policy_cfg.vision_encoder_name = args.vision_model
             if args.image_size:
-                policy_cfg.image_resize_shape = (args.image_size, args.image_size)
+                policy_cfg.image_resize_shape = args.image_size
             logger.info(f'Vision: {policy_cfg.vision_encoder_name} at {policy_cfg.image_resize_shape}')
         if args.n_obs_steps:
             if args.policy_type != 'multi_task_dit':
@@ -1819,7 +1827,13 @@ def parse_args():
         default=None,
         help='Hugging Face backbone within the recipe, e.g. facebook/dinov3-vits16plus-pretrain-lvd1689m',
     )
-    p.add_argument('--image_size', type=int, default=None, help="Square side cameras are padded to (recipe's: 224)")
+    p.add_argument(
+        '--image_size',
+        type=image_shape,
+        default=None,
+        help='Shape cameras are fitted and padded to: SIDE for a square, or HxW, e.g. 144x224 for 16:10 and 16:9 '
+        "cameras at 224 wide, each a multiple of the 16 px patch (recipe's: 224)",
+    )
     p.add_argument('--n_obs_steps', type=int, default=None, help='Multi-Task DiT observation steps (default 2)')
     p.add_argument('--n_action_steps', type=int, default=None, help='Steps of each plan executed (DiT default 24)')
     p.add_argument(
