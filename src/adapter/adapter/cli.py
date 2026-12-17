@@ -121,6 +121,13 @@ def adapt(config, sessions, output, hub_repo):
 )
 @click.option('--speed-max', default=1.6, show_default=True, help='--speed-to: the largest speedup')
 @click.option(
+    '--fit',
+    default=None,
+    type=int,
+    help='Scale every camera to fit a FIT x FIT square (aspect kept), as a trainer at that size reads them: e.g. 160 '
+    'for the live trainer; small shards, fast to export and send',
+)
+@click.option(
     '--plans',
     is_flag=True,
     help="Add the policy's plans as they ran (/policy/{arm}/chunk), for ttt correction-rows; goal labels only",
@@ -146,6 +153,7 @@ def lerobot(
     intervention,
     speed_to,
     speed_max,
+    fit,
     plans,
     watch,
 ):
@@ -194,6 +202,7 @@ def lerobot(
         capture_time=capture_time,
         speed_to=None if speed_to is None else speed_to / 1000.0,
         speed_max=speed_max,
+        fit=fit,
         watch=watch,
     )
     click.echo(f'Dataset written to {output}')

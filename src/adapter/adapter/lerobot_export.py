@@ -37,17 +37,57 @@ from adapter.pose6d import JOINTS, POSE, Layout, rot6
 MAX_IMAGE_AGE = 0.15  # s: a frame whose image is older than this is reported (a recording stall)
 
 
-def image_rgb(msg):
-    if hasattr(msg, 'format'):  # sensor_msgs/CompressedImage
-        import cv2
+def fitted_size(h: int, w: int, fit: int) -> tuple[int, int]:
+    """(h, w) scaled to fit a `fit` x `fit` square with the aspect ratio kept, rounded as the trainer's FitFrames
+    rounds (training.train.FitFrames)."""
+    scale = min(fit / h, fit / w)
+    return max(1, round(h * scale)), max(1, round(w * scale))
 
-        image = cv2.imdecode(np.frombuffer(bytes(msg.data), np.uint8), cv2.IMREAD_COLOR)
+
+def jpeg_size(data: bytes) -> tuple[int, int]:
+    """(height, width) from a JPEG's frame header (SOF0..SOF15 but DHT, JPG and DAC), without decoding it."""
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            raise ValueError('not a JPEG marker')
+        marker, length = data[i + 1], int.from_bytes(data[i + 2 : i + 4], 'big')
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[i + 5 : i + 7], 'big'), int.from_bytes(data[i + 7 : i + 9], 'big')
+        i += 2 + length
+    raise ValueError('no JPEG frame header')
+
+
+# libjpeg decodes at 1/2, 1/4 or 1/8 scale in its inverse DCT, far less work than decoding whole and shrinking
+_REDUCED = {2: 'IMREAD_REDUCED_COLOR_2', 4: 'IMREAD_REDUCED_COLOR_4', 8: 'IMREAD_REDUCED_COLOR_8'}
+
+
+def image_rgb(msg, fit: int | None = None):
+    """The image of a camera message as RGB uint8 (H x W x 3). With `fit`, scaled to fit a `fit` x `fit` square
+    (fitted_size): a JPEG is decoded at the smallest libjpeg scale still at least that size, then area-resized to
+    it."""
+    import cv2
+
+    if hasattr(msg, 'format'):  # sensor_msgs/CompressedImage
+        data = bytes(msg.data)
+        flag = cv2.IMREAD_COLOR
+        if fit:
+            h, w = jpeg_size(data)
+            th, tw = fitted_size(h, w, fit)
+            reduce = max((r for r in _REDUCED if h // r >= th and w // r >= tw), default=None)
+            flag = getattr(cv2, _REDUCED[reduce]) if reduce else flag
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), flag)
         if image is None:
             raise ValueError('Cannot decode compressed camera image')
-        return np.ascontiguousarray(image[..., ::-1])
-    channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}[msg.encoding]
-    a = np.frombuffer(bytes(msg.data), np.uint8).reshape(msg.height, msg.width, channels)[..., :3]
-    return np.ascontiguousarray(a[..., ::-1] if msg.encoding.startswith('bgr') else a)
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    else:
+        channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}[msg.encoding]
+        a = np.frombuffer(bytes(msg.data), np.uint8).reshape(msg.height, msg.width, channels)[..., :3]
+        image = np.ascontiguousarray(a[..., ::-1] if msg.encoding.startswith('bgr') else a)
+    if fit:
+        th, tw = fitted_size(*image.shape[:2], fit)
+        if image.shape[:2] != (th, tw):
+            image = cv2.resize(image, (tw, th), interpolation=cv2.INTER_AREA)
+    return image
 
 
 def _continuous(q):
@@ -146,14 +186,14 @@ def features(cameras, arms, image_shapes, gripper=True, intervention=False, plan
     return f
 
 
-def read_frames(path, arms, cameras, t, gripper=True, capture_time=()):
+def read_frames(path, arms, cameras, t, gripper=True, capture_time=(), fit=None):
     """Latest camera images, each arm's joints and gripper position at each time in t (ns): per frame
     (images, joints, gripper, image age), joints and gripper concatenated over `arms`; None for the
     leading times before every stream has started (recording began while the clutch was held).
     A camera topic in `capture_time` is timed by its header stamp, when the image was taken, instead of
     when it reached the bag: a camera processed on another machine (live inpainting) arrives hundreds of
     ms after its capture, and each frame then gets the newest image taken at or before it."""
-    return list(iter_frames(path, arms, cameras, t, gripper, capture_time))
+    return list(iter_frames(path, arms, cameras, t, gripper, capture_time, fit))
 
 
 def _by_capture_time(path, topic):
@@ -171,7 +211,7 @@ def _by_capture_time(path, topic):
     return np.array([x[0] for x in stamped], np.int64), [x[1] for x in stamped], msg_type
 
 
-def iter_frames(path, arms, cameras, t, gripper=True, capture_time=()):
+def iter_frames(path, arms, cameras, t, gripper=True, capture_time=(), fit=None):
     """read_frames, one frame at a time: an episode's decoded images need not all fit in memory."""
     arms = [arms] if isinstance(arms, str) else list(arms)
     joint_topic = '/robot/joint_states'
@@ -200,7 +240,7 @@ def iter_frames(path, arms, cameras, t, gripper=True, capture_time=()):
             if i < 0:
                 continue
             if decoded.get(tp, (None,))[0] != i:
-                decoded[tp] = (i, image_rgb(deserialize_message(raws[i], msg_type)))
+                decoded[tp] = (i, image_rgb(deserialize_message(raws[i], msg_type), fit))
             latest[tp] = (int(stamps[i]), decoded[tp][1])
         missing = [tp for tp in (*cameras, joint_topic, *grippers) if tp not in latest]
         if missing:
@@ -224,7 +264,7 @@ def iter_frames(path, arms, cameras, t, gripper=True, capture_time=()):
             k += 1
         msg = deserialize_message(raw, get_message(types[topic]))
         if topic in cameras:
-            latest[topic] = (stamp, image_rgb(msg))
+            latest[topic] = (stamp, image_rgb(msg, fit))
         elif topic == joint_topic:
             if all(n in msg.name for n in names):  # arm messages, not the gripper-only ones
                 latest[topic] = (stamp, np.array([msg.position[msg.name.index(n)] for n in names]))
@@ -353,6 +393,7 @@ def export(
     capture_time=(),
     speed_to=None,
     speed_max=1.6,
+    fit=None,
     watch=False,
 ):
     """Write every episode_* of `session` (in order) as one LeRobot dataset at `root`.
@@ -373,7 +414,8 @@ def export(
     corrections --whole, labels.Episode.intervention); `plans` the policy's plans as they ran
     (labels.load_plans), for ttt correction-rows. `speed_to` (m/s, measured labels): each episode is
     played back sped up toward that median moving TCP speed, by at most `speed_max`
-    (labels.load_measured); each episode's factor is in the summary."""
+    (labels.load_measured); each episode's factor is in the summary. `fit` (px): every camera scaled to fit a
+    `fit` x `fit` square (image_rgb), the frames a trainer at that size reads, for small fast shards."""
     import shutil
     import time
     from concurrent.futures import ProcessPoolExecutor
@@ -389,6 +431,7 @@ def export(
         task=task,
         cameras=cameras,
         capture_time=tuple(capture_time),
+        fit=fit,
         fps=fps,
         robot_type=robot_type,
         arms=arms,
@@ -490,6 +533,7 @@ def _export_episodes(
     capture_time=(),
     speed_to=None,
     speed_max=1.6,
+    fit=None,
 ):
     """`episodes` as one LeRobot dataset at `root`; per episode, a summary of what was written."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
@@ -506,7 +550,7 @@ def _export_episodes(
         return {arm: ep}
 
     first = load(episodes[0])[arms[0]]
-    sample = read_frames(episodes[0], arms, cameras, first.t[-1:], gripper, capture_time)[0][
+    sample = read_frames(episodes[0], arms, cameras, first.t[-1:], gripper, capture_time, fit)[0][
         0
     ]  # last frame: all streams are up
     shapes = {key: img.shape for key, img in sample.items()}
@@ -534,7 +578,7 @@ def _export_episodes(
         eps = {a: _drop_leading(e, idle) for a, e in eps.items()}
         skip, stale, poses, n, k = 0, 0, None, 0, -1
         still = StillRuns(*trim_still) if trim_still else None
-        for frame in iter_frames(path, arms, cameras, eps[arms[0]].t, gripper, capture_time):
+        for frame in iter_frames(path, arms, cameras, eps[arms[0]].t, gripper, capture_time, fit):
             if frame is None:  # leading frames before every stream started
                 skip += 1
                 continue
