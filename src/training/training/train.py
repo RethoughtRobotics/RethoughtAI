@@ -1176,6 +1176,8 @@ def train(args):
         fresh = corrections is None
         if fresh and args.init_from:
             raise SystemExit('--live_dir: a fresh model (no corrections) starts untrained, not --init_from')
+        if args.live_load and not (fresh and args.live_stats):
+            raise SystemExit('--live_load continues a fresh live model: it needs --live_stats, its normalization')
         live_rounds(
             Path(args.live_dir),
             args,
@@ -1451,6 +1453,29 @@ def live_rounds(
     # optimizer and schedule, no episodes; the normalization stays.
     untrained = {k: v.detach().clone() for k, v in policy.state_dict().items()}
     schedule0, lrs0 = scheduler.state_dict(), [g['lr'] for g in optimizer.param_groups]
+
+    def restore(back, copy):
+        """Continue the model saved in folder BACK (trainer.pt, episodes, models, as the switch keeps it): its folders
+        are moved here, or with `copy` copied, so a saved model of another run stays where it is."""
+        status('loading')
+        saved = torch.load(back / 'trainer.pt', weights_only=False)
+        for name in ('episodes', 'models'):
+            if copy:
+                shutil.copytree(back / name, live / name, dirs_exist_ok=True)
+            else:
+                (back / name).rename(live / name)
+        policy.load_state_dict(saved['policy'])
+        optimizer.load_state_dict(saved['optimizer'])
+        scheduler.load_state_dict(saved['scheduler'])
+        episodes[:], losses[:] = saved['episodes'], saved['losses']
+        for e in episodes:  # the same order, so the sampler's frame indices mean the same frames
+            take(live / 'episodes' / e['name'])
+        quota.load_state_dict(saved['quota'])
+        state.update(saved['state'])
+
+    if args.live_load:
+        restore(Path(args.live_load), copy=True)
+        logger.info(f'live: continuing the model saved in {args.live_load} at step {state["step"]}')
     dl = None
     while True:
         if template is not None and (live / 'reset').exists():  # fresh models only: a continued one keeps its data
@@ -1498,18 +1523,7 @@ def live_rounds(
             quota = QuotaSampler([], args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
             back = live / 'saved' / request['load'] if request.get('load') else None
             if back is not None and (back / 'trainer.pt').exists():
-                status('loading')
-                saved = torch.load(back / 'trainer.pt', weights_only=False)
-                for name in ('episodes', 'models'):
-                    (back / name).rename(live / name)
-                policy.load_state_dict(saved['policy'])
-                optimizer.load_state_dict(saved['optimizer'])
-                scheduler.load_state_dict(saved['scheduler'])
-                episodes[:], losses[:] = saved['episodes'], saved['losses']
-                for e in episodes:  # the same order, so the sampler's frame indices mean the same frames
-                    take(live / 'episodes' / e['name'])
-                quota.load_state_dict(saved['quota'])
-                state.update(saved['state'])
+                restore(back, copy=False)
                 (back / 'trainer.pt').unlink()
                 back.rmdir()
             else:
@@ -1717,6 +1731,12 @@ def parse_args():
         '--live_stats',
         default=None,
         help="--live_dir, fresh: normalize by this stats.json (an earlier session's LIVE/stats.json), not the first episode",
+    )
+    p.add_argument(
+        '--live_load',
+        default=None,
+        help="--live_dir, fresh: continue a model the window switch saved (an earlier run's LIVE/saved/NAME), with "
+        'its normalization given by --live_stats; the folder is copied, not moved',
     )
     p.add_argument(
         '--live_nonstop',
