@@ -35,6 +35,7 @@ from std_msgs.msg import Bool, Empty
 from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
 
 from adapter.lerobot_export import JOINTS, image_rgb
+from adapter.pose6d import message_layout
 from inference.claim import Claimed
 from inference.inpaint import soft_mask
 from inference.policy_node import image_type
@@ -129,6 +130,10 @@ class BimanualPolicyNode:
         # A checkpoint with grippers (policies.bimanual_grippers) sees each gripper's measured opening and plans it;
         # its plans carry them as joint_trajectory left_gripper/right_gripper, 0 open .. 1 closed.
         self.grippers = bool(getattr(policy, 'grippers', False))
+        # Plans as exchanged in ROS messages (adapter.pose6d.message_layout), and the state the model reads: its own
+        # declared size, else the quaternion layout's.
+        self.sent = message_layout(self.grippers)
+        self.state_size = int(getattr(policy, 'state_size', self.sent.state_size))
         self.engaged = False
         self.generation = 0
         self._reset_generation = -1
@@ -319,7 +324,7 @@ class BimanualPolicyNode:
                 np.r_[tcp_p[arm], tcp_q[arm], [gripper[arm]] if self.grippers else []] for arm in ARMS
             ])
         state = np.asarray(self.policy.state(tcp_p, tcp_q, gripper, joints), dtype=np.float32)
-        if state.shape != ((30,) if self.grippers else (28,)) or not np.isfinite(state).all():
+        if state.shape != (self.state_size,) or not np.isfinite(state).all():
             return None
         obs['observation.state'] = state
         with self.lock:
@@ -394,13 +399,14 @@ class BimanualPolicyNode:
             return None if squeezed else (np.repeat(last[-1:], BLEND, axis=0), soft_mask(BLEND, 1, BLEND))
         known = np.stack([np.interp(steps, np.arange(len(last)), last[:, j]) for j in range(last.shape[1])], axis=1)
         if squeezed:  # each arm's action is [position 3, quaternion 4(, gripper)]: positions move, the rest stays
-            per = known.shape[1] // len(ARMS)
             for i, arm in enumerate(ARMS):
-                known[:, i * per : i * per + 3] += np.asarray(tcp[arm], dtype=float) - known[0, i * per : i * per + 3]
+                pose = self.sent.action_pose(i)  # [x y z, qx qy qz qw]
+                p = slice(pose.start, pose.start + 3)
+                known[:, p] += np.asarray(tcp[arm], dtype=float) - known[0, p]
                 if self._observed_pose is not None:
                     # Turned as the hand left the wrist: a plan keeping its old orientation snapped the wrist
                     # back after every release. The plan's rotations, relative to its first, now start there.
-                    q = slice(i * per + 3, i * per + 7)
+                    q = slice(pose.start + 3, pose.stop)
                     observed = Rotation.from_quat(self._observed_pose[q])
                     turned = (
                         observed * Rotation.from_quat(known[0, q]).inv() * Rotation.from_quat(known[:, q])
@@ -409,7 +415,7 @@ class BimanualPolicyNode:
                     known[:, q] = turned
                 if self.grippers and self._observed_pose is not None:
                     # The gripper as the hand left it: a cuff button's close is the correction, not the plan's open.
-                    known[:, i * per + 7] = self._observed_pose[i * per + 7]
+                    known[:, self.sent.action_gripper(i)] = self._observed_pose[self.sent.action_gripper(i)]
         frozen = int(np.ceil(self.latency / self.dt)) + 1
         return known, soft_mask(len(known), frozen, len(known))
 
@@ -456,17 +462,16 @@ class BimanualPolicyNode:
         """Validate the ENTIRE chunk before a single atomic, gated publication."""
         try:
             actions = np.array(actions, dtype=float, copy=True)
-            width = 8 if self.grippers else 7  # one arm's action: goal pose (and gripper)
             if (
                 actions.ndim != 2
-                or actions.shape[1] != 2 * width
+                or actions.shape[1] != self.sent.action_size
                 or len(actions) < 2
                 or not np.isfinite(actions).all()
                 or not np.isfinite(t)
                 or t < 0
             ):
                 return False
-            for start in (3, 3 + width):
+            for start in (self.sent.action_pose(i).start + 3 for i in range(len(ARMS))):  # each quaternion
                 q = actions[:, start : start + 4]
                 scale = np.max(np.abs(q), axis=1)
                 if np.any(scale == 0):
@@ -485,7 +490,7 @@ class BimanualPolicyNode:
                 ns = round(k * self.dt * 1e9)
                 duration = Duration(sec=ns // 1_000_000_000, nanosec=ns % 1_000_000_000)
                 transforms = []
-                for start in (0, width):
+                for start in (self.sent.action_pose(i).start for i in range(len(ARMS))):
                     tf = Transform()
                     tf.translation.x, tf.translation.y, tf.translation.z = map(float, action[start : start + 3])
                     tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w = map(
