@@ -317,10 +317,13 @@ class Sender:
         }
 
     def _send(self):
+        sent_to = None
         while True:
             if self.trainer.run is None:  # no trainer yet: the episodes wait here
                 time.sleep(2)
                 continue
+            if self.trainer.run != sent_to:  # a new trainer has none of them, whatever went to the one before
+                self.sent, sent_to = [], self.trainer.run
             have = {e['name'] for e in (self.trainer.status or {}).get('episodes', [])}
             for kind, src in sorted(self._finished(), key=lambda x: str(x[1])):
                 sent = self.name(kind, src.name)
