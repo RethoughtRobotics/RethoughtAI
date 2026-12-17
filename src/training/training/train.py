@@ -376,6 +376,9 @@ def build_optimizer(policy_type: str, policy: torch.nn.Module, steps: int):
             betas=cfg.optimizer_betas,
             eps=cfg.optimizer_eps,
             weight_decay=cfg.optimizer_weight_decay,
+            # One kernel for every parameter's update instead of a few per tensor group: the same AdamW, about 5 ms
+            # less of a step on the live recipe (torch.profiler, RTX 6000 Ada).
+            fused=next(policy.parameters()).is_cuda,
         )
         scheduler = cfg.get_scheduler_preset().build(optimizer, num_training_steps=steps)
         return optimizer, scheduler
@@ -1641,6 +1644,10 @@ def live_rounds(
                 state['sps'] = (state['step'] - mark[0]) / (time.perf_counter() - mark[1])
                 mark = (state['step'], time.perf_counter())
             state['since'] += 1
+            if args.live_nonstop and quota.owed < 2 * quota.per_batch and state['since'] < args.save_freq:
+                # The next pass before this one runs dry: the DataLoader's iteration ends when the sampler does, and
+                # a new one waits seconds for its workers' first batches (GPU idle, torch.profiler).
+                quota.revisit()
             losses.append(loss.item())
             losses[:] = losses[-args.log_freq :]
             if state['step'] % args.log_freq == 0:
