@@ -267,6 +267,43 @@ def _lower_priority():
     os.nice(10)  # in watch mode: the robot's own processes on this machine come first
 
 
+PR_SET_PDEATHSIG = 1  # linux/prctl.h
+LOCK = '.exporter.lock'  # in the shards folder: held by the one exporter writing it
+
+
+def watch_alone(shards):
+    """Make this watching exporter end with the shell that started it and be the only one writing `shards`.
+
+    A teleop pane's shell starts the exporter in the background and stops it (SIGINT, which joins the episodes) when
+    the recorder quits; a pane killed instead (a teleop restart) left it running, one more per restart. The kernel now
+    sends it SIGINT when its parent ends, however it ends (prctl(2) PR_SET_PDEATHSIG). The returned open lock file
+    must be kept: the lock (flock(2)) goes when this process does. Raises RuntimeError if another exporter holds it."""
+    import ctypes
+    import fcntl
+    import signal
+
+    # A shell starts its background jobs with SIGINT ignored (unless set -m): take it back, or the signal is lost.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    parent = os.getppid()
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGINT, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), 'prctl(PR_SET_PDEATHSIG)')
+    if os.getppid() != parent:  # the parent ended before the request took hold
+        os.kill(os.getpid(), signal.SIGINT)
+    lock = open(Path(shards) / LOCK, 'a+')  # noqa: SIM115  kept open while this process lives
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        holder = lock.read().strip() or '?'
+        lock.close()
+        raise RuntimeError(f'another exporter (pid {holder}) is writing {shards}') from None
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+    return lock
+
+
 def export(
     session,
     repo_id,
@@ -341,6 +378,7 @@ def export(
     shards = Path(str(root) + '.shards')
     shards.mkdir(parents=True, exist_ok=True)
     one = partial(_export_shard, shards=shards, repo_id=repo_id, args=args)
+    lock = watch_alone(shards) if watch else None  # noqa: F841  held until this process ends
     if watch:
         _lower_priority()
         log(f'Watching {session}: each episode is exported once recorded; Ctrl+C joins them into {root}')
