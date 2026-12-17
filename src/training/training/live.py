@@ -30,6 +30,9 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 from PIL import Image, ImageTk
 
+from inference.cli import LOAD_TOPIC
+from inference.cli import MODEL_TOPIC as POLICY_MODEL
+
 AI = Path(__file__).resolve().parents[3]  # the rethought_ai checkout
 SDK = AI.parent / 'baxter_sdk'
 EPISODE_TOPIC = '/policy/both/episode'
@@ -139,6 +142,12 @@ class Selector:
         return self.serving
 
 
+def newest_due(selector, n, busy, rollout):
+    """Whether newest model N should go to the server now: the wheel follows the newest, another is served, no load
+    or swap is under way, and no rollout runs (a rollout runs one model throughout)."""
+    return bool(n) and selector.choice is None and selector.serving != n and not busy and not rollout
+
+
 class Robot:
     """The robot's topics, from a ROS thread: the stick's labels, the latest camera frames and topic rates."""
 
@@ -168,8 +177,9 @@ class Robot:
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.model_pub = node.create_publisher(String, MODEL_TOPIC, latched)
         self.models_announced = set()  # every server's latched /policy/model (another machine's may be there too)
-        node.create_subscription(String, '/policy/model', lambda m: self.models_announced.add(m.data), latched)
+        node.create_subscription(String, POLICY_MODEL, lambda m: self.models_announced.add(m.data), latched)
         self.mode_pub = node.create_publisher(String, MODE_TOPIC, latched)
+        self.load_pub = node.create_publisher(String, LOAD_TOPIC, 10)
         from std_msgs.msg import Empty
 
         node.create_subscription(Empty, HOME, lambda _: self.events.append(('home',)), 10)
@@ -215,6 +225,10 @@ class Robot:
     def driving(self):
         """Engaged, by a runtime that is running: a stopped runtime's last latched message says nothing."""
         return self.engaged and self.engage_client.service_is_ready()
+
+    def load(self, path):
+        """Ask the running policy server to swap to checkpoint `path` (inference.cli.LOAD_TOPIC)."""
+        self.load_pub.publish(self.String(data=path))
 
     def _tick(self, topic):
         now = time.time()
@@ -391,6 +405,9 @@ class App:
         self.trainer = Trainer(cfg, read_session(session).get('trainer_run'))
         self.sender = Sender(session, self.trainer)
         self.selector, self.loading, self.note = Selector(), None, ''
+        # A server this window started is up: a new model goes to it as a swap (inference.swap), which nobody
+        # waits for; `swapping` is the model on its way while the one before keeps serving.
+        self.server_up, self.swapping = False, None
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
         self._asked = 0.0  # when the window last asked the runtime to engage or release
         self.held_off = False  # B was pressed: no engaging until the next rollout starts
@@ -778,6 +795,7 @@ class App:
                 timeout=60,
             )
             self.selector.serving = None
+        self.server_up = False
 
     def navigate(self):
         """The left navigator's wheel and buttons pick and serve a live model; the head screen and light show it."""
@@ -806,10 +824,14 @@ class App:
                 elif event[1] and self.mode == 'policy' and not sel.serving and not self.loading:
                     sel.choice = None  # nothing served: load the newest; the check below engages it once loaded
                     self.load(sel.ok(n))
-            elif self.loading or r.driving:
-                self.note = 'busy loading' if self.loading else 'the policy is driving: stop it first'
+            elif self.loading or self.swapping or r.driving:
+                self.note = 'busy loading' if self.loading or self.swapping else 'the policy is driving: stop it first'
             else:
                 self.load(sel.ok(n) if event[0] == 'ok' else sel.back(n))
+        # The newest model is always served when the wheel follows it: started once, then swapped in between
+        # rollouts (never during one: a rollout runs one model throughout).
+        if newest_due(sel, n, busy=bool(self.loading or self.swapping), rollout=r.recording or r.driving):
+            self.load(sel.ok(n))
         # The model drives exactly while a rollout records in policy mode with a model loaded. Asked again each
         # second while the runtime disagrees: a request can be lost (a runtime still starting) or overtaken.
         want = self.mode == 'policy' and r.recording and bool(sel.serving) and not self.loading and not self.held_off
@@ -829,6 +851,8 @@ class App:
             if self.loading:  # a bar from the last load's duration, so the wait is visible on the head screen
                 done = min((time.time() - self.load_started) / self.load_seconds, 0.95)
                 served = f'loading {self.loading} [{"#" * round(10 * done)}{"." * (10 - round(10 * done))}]'
+            elif self.swapping:
+                served = f'serving {sel.previous or "none"}, {self.swapping} next'
             else:
                 served = f'serving {sel.serving or "none"}'
             text = f'Model {picked} / {n}  {"latest" if picked == n else "older"}\n{self.note or served}'
@@ -868,7 +892,10 @@ class App:
 
     def load(self, m):
         """Serve model M (nothing for None) in the background."""
-        if m:
+        if m and self.server_up:
+            self.note, self.swapping = '', m
+            threading.Thread(target=self.serve, args=(m,), daemon=True).start()
+        elif m:
             self.note, self.loading, self.load_started = '', m, time.time()
             threading.Thread(target=self.serve, args=(m,), daemon=True).start()
 
@@ -922,6 +949,11 @@ class App:
                     capture_output=True,
                     timeout=30,
                 )
+            name = '/'.join(remote.rstrip('/').split('/')[-2:])
+            if self.swapping and self.swap(remote, name):
+                return
+            if self.swapping:  # the running server did not take it: start one for it, as the first time
+                self.server_up, self.swapping, self.loading, self.load_started = False, None, m, time.time()
             with open(log, 'ab') as out:
                 done = subprocess.run(
                     [
@@ -941,18 +973,29 @@ class App:
                 raise RuntimeError(f'run_inference exited {done.returncode} (logs/serve.log)')
             # run_inference returns once the server starts; it plans only when it has loaded the model, and then it
             # announces the model (served_name: the last two folders) on /policy/model. Ready means that.
-            name = '/'.join(remote.rstrip('/').split('/')[-2:])
             deadline = time.time() + SERVER_LOAD
             while name not in self.robot.models_announced:
                 if time.time() > deadline:
                     raise RuntimeError(f'the server did not announce {name} within {SERVER_LOAD:.0f} s')
                 time.sleep(0.5)
             self.load_seconds = time.time() - self.load_started
+            self.server_up = True
         except Exception as e:  # shown on the head screen and in the window; the one served before stays
             self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
             self.selector.serving, self.selector.previous = self.selector.previous, None
         finally:
-            self.loading = None
+            self.loading = self.swapping = None
+
+    def swap(self, remote, name):
+        """Hand checkpoint `remote` (a path on the server's machine) to the running server (inference.swap); True
+        once it announces `name`, False if it does not within SERVER_LOAD s (refused: its log says why)."""
+        self.robot.load(remote)
+        deadline = time.time() + SERVER_LOAD
+        while name not in self.robot.models_announced:
+            if time.time() > deadline:
+                return False
+            time.sleep(0.5)
+        return True
 
     @staticmethod
     def others_serving() -> bool:
