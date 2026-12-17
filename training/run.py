@@ -40,6 +40,7 @@ LEROBOT = Path(
     os.environ.get('RETHOUGHT_LEROBOT', ROOT.parent / 'rethought_lerobot')
 )  # the fork checkout beside this one
 TRAINER = 'src/training'  # this repo's trainer, run as python -m training.train
+SHARED = 'src/adapter'  # the pose representation (adapter.pose6d) the trainer and every export share, on PYTHONPATH
 
 
 def git(repo: Path, *args: str) -> str:
@@ -207,6 +208,7 @@ cp -r {' '.join(f'"{d}"' for d in local)} "$LOCAL"/
 echo "Datasets copied to the node's disk: $LOCAL ($(du -sh "$LOCAL" | cut -f1), $(df --output=source "$LOCAL" | tail -1))"
 set +e
 cd {code}/{TRAINER}
+export PYTHONPATH={code}/{SHARED}${{PYTHONPATH:+:$PYTHONPATH}}
 {' '.join(command)} 2>&1 | tee "$RUN_DIR/train.log"
 code=${{PIPESTATUS[0]}}
 cd "$RUN_DIR"
@@ -293,7 +295,9 @@ def start(args) -> None:
     host, root = srv['host'], srv['root']
     code = f'{root}/code/rai-{trainer[:12]}'
     if ssh(host, f'test -d {code} && echo yes || echo no') == 'no':
-        archive = subprocess.run(['git', '-C', str(ROOT), 'archive', trainer, TRAINER], check=True, capture_output=True)
+        archive = subprocess.run(
+            ['git', '-C', str(ROOT), 'archive', trainer, TRAINER, SHARED], check=True, capture_output=True
+        )
         ssh(host, f'mkdir -p {code}.tmp && tar -x -C {code}.tmp && mv {code}.tmp {code}', archive.stdout)
     env = environment(srv)
     if ssh(host, f'test -e {root}/runs/{run} && echo yes || echo no') == 'yes':
