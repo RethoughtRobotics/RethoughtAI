@@ -366,6 +366,25 @@ def load_or_compute_stats(
     return compute_stats(repo_id, dataset_dir, stats_path, video_backend, chunk_size, action_start, episodes, actions)
 
 
+def load_optimizer_state(optimizer: torch.optim.Optimizer, state: dict) -> None:
+    """`optimizer.load_state_dict(state)`, keeping this optimizer's kernels (fused, foreach).
+
+    load_state_dict restores each param group's saved options, implementation flags included, and places each
+    parameter's `step` where the saved kernel kept it: on the CPU for foreach, beside the parameter for fused. A
+    state saved by a foreach AdamW would otherwise turn a fused one back to foreach, and switching only the flag
+    back leaves `step` on the CPU, which the fused kernel refuses.
+    """
+    kernels = [{k: g[k] for k in ('fused', 'foreach') if k in g} for g in optimizer.param_groups]
+    optimizer.load_state_dict(state)
+    for group, flags in zip(optimizer.param_groups, kernels, strict=True):
+        group.update(flags)
+        if group.get('fused'):
+            for p in group['params']:
+                st = optimizer.state.get(p, {})
+                if torch.is_tensor(st.get('step')):
+                    st['step'] = st['step'].to(device=p.device, dtype=torch.float32)
+
+
 def build_optimizer(policy_type: str, policy: torch.nn.Module, steps: int):
     if policy_type in ('multi_task_dit', 'vita'):
         # The policy's own presets: AdamW + cosine schedule (DiT: CLIP vision encoder at 0.1x LR).
@@ -1474,12 +1493,7 @@ def live_rounds(
             else:
                 (back / name).rename(live / name)
         policy.load_state_dict(saved['policy'])
-        # A param group's saved options replace this optimizer's, implementation flags (fused, foreach) included;
-        # those stay as this run built them, so a model saved by an older run still gets this run's kernels.
-        kernels = [{k: g[k] for k in ('fused', 'foreach') if k in g} for g in optimizer.param_groups]
-        optimizer.load_state_dict(saved['optimizer'])
-        for group, flags in zip(optimizer.param_groups, kernels, strict=True):
-            group.update(flags)
+        load_optimizer_state(optimizer, saved['optimizer'])
         scheduler.load_state_dict(saved['scheduler'])
         episodes[:], losses[:] = saved['episodes'], saved['losses']
         for e in episodes:  # the same order, so the sampler's frame indices mean the same frames
