@@ -141,8 +141,6 @@ def check(model, config, revision):
     horizon = min(length, int(settings['merge'].get('horizon') or length))
     if not 0 < every < horizon:
         raise click.ClickException(f'every ({every}) must be below the executable chunk length ({horizon})')
-    if model_cfg['type'] == 'vita' and not 1 <= effective['n_action_steps'] <= effective['horizon']:
-        raise click.ClickException('VITA n_action_steps must be within its trained horizon')
     if layout == 'absolute' and settings.get('rtc'):
         raise click.ClickException('Absolute-pose checkpoints must not use TCP-relative RTC')
     configured = {c['key'] for c in full['topics']['images']}
@@ -195,26 +193,10 @@ def adapted(policy, adapter):
     '--adapter',
     type=click.Path(exists=True, file_okay=False),
     default=None,
-    help='Adapter (inference.lora): on VITA LoRA, tuned weights or a head; on the Multi-Task DiT LoRA or a nudge',
+    help='Adapter (inference.lora): LoRA or nudge on the Multi-Task DiT',
 )
 @click.option(
     '--alpha', type=float, default=None, help='With --adapter: its weight, 0 the base exactly, 1 the adapted (default)'
-)
-@click.option(
-    '--explore-sigma',
-    type=float,
-    default=None,
-    help='VITA: plan from z0 + this times a seeded offset eps, fixed for the run (inference.explore)',
-)
-@click.option('--explore-seed', type=int, default=0, show_default=True, help='With --explore-sigma: the seed of eps')
-@click.option(
-    '--flow-noise', type=float, default=0.0, show_default=True, help='With --explore-sigma: noise per flow step'
-)
-@click.option(
-    '--record',
-    type=click.Path(dir_okay=False),
-    default=None,
-    help='With --explore-sigma: append every plan (latents, log-probabilities) to this file',
 )
 @click.option(
     '--replay',
@@ -231,10 +213,6 @@ def serve(
     revision,
     adapter,
     alpha,
-    explore_sigma,
-    explore_seed,
-    flow_noise,
-    record,
     episode,
     no_gripper,
 ):
@@ -253,11 +231,6 @@ def serve(
     """
     if alpha is not None and not adapter:
         raise click.UsageError('--alpha needs --adapter')
-    if (flow_noise or record) and explore_sigma is None:
-        raise click.UsageError('--flow-noise and --record need --explore-sigma')
-    explore = None
-    if explore_sigma is not None:
-        explore = {'sigma': explore_sigma, 'seed': explore_seed, 'noise': flow_noise, 'record': record}
     full = yaml.safe_load(resolve_config(config).read_text())
     cfg = full['inference']
     if episode and cfg.get('arm') != 'both':
@@ -292,7 +265,6 @@ def serve(
                 settings.get('overrides'),
                 adapter=adapter,
                 alpha=alpha,
-                explore=explore,
             )
             built._zero_gripper = no_gripper
             return built
@@ -302,12 +274,6 @@ def serve(
     click.echo(
         f'Serving {model} ({policy.type}, chunks of {policy.chunk_size})'
         + (f' with adapter {adapter} ({adapted(policy, adapter)}) at alpha {alpha}' if adapter else '')
-        + (
-            f', exploring from z0 + {explore_sigma} eps (seed {explore_seed}, flow noise {flow_noise})'
-            + (f', recorded to {record}' if record else '')
-            if explore
-            else ''
-        )
         + f' on {device}: every '
         f'{settings.get("every", 1)} step(s){", RTC" if policy.rtc else ""}, task {task!r}, chunks on {cfg["chunk"]}'
     )

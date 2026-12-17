@@ -161,9 +161,6 @@ class PolicyNode:
 
     def _on_engaged(self, msg):
         self.fresh.set()
-        explorer = getattr(self.policy, 'explorer', None)
-        if explorer is not None:  # its record marks the plans of the attempt
-            explorer.engaged = bool(msg.data)
 
     def _on_tcp(self, msg):
         p, o = msg.pose.position, msg.pose.orientation

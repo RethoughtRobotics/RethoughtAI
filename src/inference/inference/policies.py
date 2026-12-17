@@ -318,11 +318,6 @@ def load_config(path):
     import lerobot.policies  # noqa: F401  registers this LeRobot's own policy types
     from lerobot.configs.policies import PreTrainedConfig
 
-    # Registers the "vita" policy type, unless this LeRobot ships its own (the rethought lerobot fork does):
-    # draccus refuses a second class under one name.
-    if 'vita' not in PreTrainedConfig.get_known_choices():
-        import inference.vita  # noqa: F401
-
     config = json.loads((path / 'config.json').read_text())
     known = {f.name for f in dataclasses.fields(PreTrainedConfig.get_choice_class(config['type']))} | {'type'}
     extra = {k: config.pop(k) for k in list(config) if k not in known}
@@ -336,13 +331,13 @@ def load_config(path):
 
 
 def check_adapter(policy_type, adapter):
-    """An adapter this policy type loads: any on VITA, a LoRA or nudge one on the Multi-Task DiT."""
+    """An adapter this policy type loads: a LoRA or nudge one on the Multi-Task DiT."""
     from inference import lora
 
     kind = lora.meta(adapter).get('kind')
-    if policy_type == 'vita' or (policy_type == 'multi_task_dit' and kind in (None, 'nudge')):
+    if policy_type == 'multi_task_dit' and kind in (None, 'nudge'):
         return
-    raise ValueError(f'{adapter}: a {kind or "LoRA"} adapter is for VITA checkpoints, not {policy_type}')
+    raise ValueError(f'{adapter}: a {kind or "LoRA"} adapter is for Multi-Task DiT checkpoints, not {policy_type}')
 
 
 def record_encoding(encoder, sink):
@@ -394,7 +389,6 @@ class LeRobotPolicy:
         overrides=None,
         adapter=None,
         alpha=1.0,
-        explore=None,
     ):
         import torch
         from lerobot.policies import get_policy_class, make_pre_post_processors
@@ -415,8 +409,6 @@ class LeRobotPolicy:
                 'leave `rtc` out of its inference settings'
             )
         cfg.device, cfg.pretrained_path = device, path
-        if cfg.type == 'groot' and device == 'cpu':  # its bf16 autocast mixes dtypes on the CPU
-            cfg.use_bf16, cfg.model_params_fp32 = False, True
         for key, value in (overrides or {}).items():  # e.g. num_steps: fewer flow steps, less latency
             setattr(cfg, key, value)
         # Cameras of different shapes, which a policy resizes to one itself (MultiTask DiT's
@@ -461,13 +453,6 @@ class LeRobotPolicy:
                 self.nudge = Nudge(adapter, self.policy, path, alpha)
             else:
                 lora.load_policy(self.policy, adapter, alpha)
-        self.explorer = None
-        if explore:
-            from inference.explore import Explorer
-
-            if cfg.type != 'vita':
-                raise ValueError(f'exploration is in a VITA latent, not {cfg.type}')
-            self.explorer = Explorer(self.policy.vita, **explore)
 
         if (path / 'policy_preprocessor.json').exists():
             overrides = {'device_processor': {'device': device}}
