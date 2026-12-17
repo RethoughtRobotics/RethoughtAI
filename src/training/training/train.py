@@ -569,11 +569,14 @@ def train(args):
     else:
         chunk_size = args.chunk_size or DEFAULT_CHUNK_SIZE[args.policy_type]
         policy_cfg = build_policy_config(args.policy_type, chunk_size)
+        if args.vision_query_tokens and not args.vision_cross_attention:
+            raise SystemExit('--vision_query_tokens summarizes the tokens of --vision_cross_attention: add it')
         if args.vision_cross_attention:
             if args.policy_type != 'multi_task_dit':
                 raise SystemExit('--vision_cross_attention: Multi-Task DiT only')
             policy_cfg.vision_cross_attention = True
             policy_cfg.vision_token_layer = args.vision_token_layer
+            policy_cfg.vision_query_tokens = args.vision_query_tokens
         if args.vision_encoder:
             if args.policy_type != 'multi_task_dit':
                 raise SystemExit('--vision_encoder: Multi-Task DiT only')
@@ -1816,6 +1819,13 @@ def parse_args():
         type=int,
         default=-1,
         help='Vision encoder hidden layer of those tokens: -1 last, -2 penultimate',
+    )
+    p.add_argument(
+        '--vision_query_tokens',
+        type=int,
+        default=0,
+        help='With --vision_cross_attention: N learned query tokens summarize each camera (ABC-DiT: 12); 0 passes '
+        'every token',
     )
     p.add_argument(
         '--init_from',

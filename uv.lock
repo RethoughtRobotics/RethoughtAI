@@ -1309,7 +1309,7 @@ wheels = [
 [[package]]
 name = "lerobot"
 version = "0.6.2"
-source = { git = "https://github.com/RethoughtRobotics/lerobot.git?rev=8acdcd632043e794bb729bd7cc627962e00c793b#8acdcd632043e794bb729bd7cc627962e00c793b" }
+source = { git = "https://github.com/RethoughtRobotics/lerobot.git?rev=fa17c12915ebff516b3a03d9b67621cddaff8466#fa17c12915ebff516b3a03d9b67621cddaff8466" }
 dependencies = [
     { name = "cmake" },
     { name = "draccus" },
@@ -2660,7 +2660,7 @@ requires-dist = [
     { name = "click" },
     { name = "forge-robotics" },
     { name = "huggingface-hub" },
-    { name = "lerobot", extras = ["dataset", "smolvla", "multi-task-dit", "groot"], git = "https://github.com/RethoughtRobotics/lerobot.git?rev=8acdcd632043e794bb729bd7cc627962e00c793b" },
+    { name = "lerobot", extras = ["dataset", "smolvla", "multi-task-dit", "groot"], git = "https://github.com/RethoughtRobotics/lerobot.git?rev=fa17c12915ebff516b3a03d9b67621cddaff8466" },
     { name = "opencv-python-headless" },
     { name = "pillow" },
     { name = "pyyaml" },
