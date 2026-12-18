@@ -3,7 +3,7 @@
     scripts/live_train
 
 The task is typed (or picked) in the window: its name is the prompt, the recorder's session and the folder that
-keeps the session's files. What every task shares is training/live/defaults.yaml.
+keeps the session's files. What every task shares is training/live.yaml.
 
 The window starts and stops only the processes it owns (the rollout recorder and the policy). It reads the trainer
 on the GPU machine (train.py --live_dir, its status.json and models) over ssh, the robot's topics over ROS: the
@@ -1316,7 +1316,7 @@ class App:
 
 
 def main() -> None:
-    cfg = yaml.safe_load((AI / 'training' / 'live' / 'defaults.yaml').read_text())
+    cfg = yaml.safe_load((AI / 'training' / 'live.yaml').read_text())
     app = App(cfg)
     for sig in (signal.SIGINT, signal.SIGTERM):  # stopped from a shell, it still stops what it started
         signal.signal(sig, lambda *_: app.root.after(0, app.close))

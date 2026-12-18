@@ -5,15 +5,19 @@ Trains Multi-Task DiT and SmolVLA policies on datasets exported by [`adapter`](.
 ## Recipes (`training/run.py`)
 
 ```bash
-training/run.py start training/base.yaml RUN [--set train.vision_encoder=dinov3 ...]   # from scratch
-training/run.py start training/update.yaml RUN [--set extra.weight=4 ...]              # from a model, plus extra data
-training/run.py start ... --smoke      # 20 steps on server.yaml's smoke block; nothing pushed, no record
-training/run.py finish RUN             # copy the finished record into git
+# Offline training (from scratch, or fine-tune with --set init_from=... --set extra.dataset=...)
+training/run.py start training/offline.yaml RUN --set dataset=OWNER/NAME --set revision=COMMIT
+training/run.py start training/offline.yaml RUN --smoke
+training/run.py finish RUN
+
+# Live continual-correction training
+scripts/live_train
 ```
 
 | File | Contents |
 |---|---|
-| `base.yaml`, `update.yaml`, `round.yaml`, `fast.yaml` | recipe defaults |
-| `live/defaults.yaml`, `live/DESIGN.md` | live continual-correction training defaults and design plan |
-| `server.yaml` (gitignored, template `../server.example.yaml`) | `training` block: where runs go |
-| `history/RUN/meta.json` | run record: resolved recipe, `train.py` command, code and dataset versions, final loss, models |
+| `offline.yaml` | offline training defaults (from scratch or fine-tuning) |
+| `live.yaml` | live continual-correction training defaults |
+| `live/DESIGN.md` | modular live-training architecture plan |
+| `server.yaml` (gitignored, template `../server.example.yaml`) | machine/GPU training paths |
+| `history/RUN/meta.json` | immutable run record per training run |

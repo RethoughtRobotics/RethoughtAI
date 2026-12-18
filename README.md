@@ -45,7 +45,7 @@ See [src/adapter](src/adapter/README.md).
 ### 3. Train
 
 ```bash
-training/run.py start training/base.yaml RUN
+training/run.py start training/offline.yaml RUN --set dataset=<owner>/<dataset> --set revision=<commit>
 ```
 
 See [training](training/README.md).
