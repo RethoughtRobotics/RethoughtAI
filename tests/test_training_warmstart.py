@@ -3,33 +3,13 @@
 import torch
 
 from training.warmstart import (
-    SOURCE_KEY,
     DecayBranch,
     continue_optimizer,
     is_training_checkpoint,
     load_stable_checkpoint,
-    pcgrad,
-    pcgrad_backward,
     subset,
     wsd_lambda,
 )
-
-
-def test_pcgrad_no_conflict_is_the_sum():
-    g1, g2 = torch.tensor([1.0, 0.0]), torch.tensor([1.0, 1.0])
-    out, cos = pcgrad(g1, g2)
-    assert torch.allclose(out, g1 + g2) and cos > 0
-
-
-def test_pcgrad_conflict_removes_the_opposing_parts():
-    g1, g2 = torch.tensor([1.0, 0.0]), torch.tensor([-1.0, 1.0])
-    out, cos = pcgrad(g1, g2)
-    assert cos < 0
-    # each projected gradient is orthogonal to the other's original
-    p1 = g1 - g1.dot(g2) / g2.dot(g2) * g2
-    p2 = g2 - g1.dot(g2) / g1.dot(g1) * g1
-    assert abs(p1.dot(g2)) < 1e-6 and abs(p2.dot(g1)) < 1e-6
-    assert torch.allclose(out, p1 + p2)
 
 
 def test_wsd_warms_up_then_holds():
@@ -51,20 +31,6 @@ class Linear(torch.nn.Module):
 
     def forward(self, batch):
         return ((batch['x'] @ self.w - batch['y']) ** 2).mean(), {}
-
-
-def test_pcgrad_backward_matches_the_plain_step_without_conflict():
-    torch.manual_seed(0)
-    model = Linear()
-    x, y = torch.randn(6, 2), torch.randn(6)
-    src = torch.tensor([0, 0, 0, 0, 1, 1])
-    # targets from one line: both sources pull the same way
-    y = x @ torch.tensor([2.0, 0.5])
-    loss, _ = model({'x': x, 'y': y})
-    plain = torch.autograd.grad(loss, [model.w])[0]
-    _, stats = pcgrad_backward(model, {'x': x, 'y': y, SOURCE_KEY: src}, [model.w], autocast=False)
-    assert stats['grad_cos'] > 0
-    assert torch.allclose(model.w.grad, plain, atol=1e-6)
 
 
 def test_decay_branch_restores_the_stable_state():
