@@ -24,11 +24,9 @@ from collections import deque
 
 import numpy as np
 from baxter_core_msgs.msg import DigitalIOState, EndEffectorState
-from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import PoseStamped, Transform
 from moveit_msgs.msg import RobotTrajectory
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Empty
@@ -38,7 +36,7 @@ from adapter.lerobot_export import JOINTS, image_rgb
 from adapter.pose6d import message_layout
 from inference.claim import Claimed
 from inference.inpaint import soft_mask
-from inference.policy_node import image_type
+from inference.policy_node import image_type, make_transform, sample_history, step_duration, to_stamp
 
 BLEND = 8  # steps (0.27 s at 30 Hz) over which a fresh plan leaves the arms' poses for the model's own
 STALE = 0.5
@@ -373,16 +371,10 @@ class BimanualPolicyNode:
                 self.samples.append(observed[:2])
 
     def _history(self, t):
-        """The observations 1 .. n_obs_steps - 1 steps before t, oldest first: the sample nearest each,
-        if one is within half a step of it (none yet after a pause: the policy repeats the oldest)."""
+        """The observations 1 .. n_obs_steps - 1 steps before t, oldest first."""
         with self.lock:
             samples = list(self.samples)
-        history = []
-        for j in range(self.n_obs_steps - 1, 0, -1):
-            nearest = min(samples, key=lambda s: abs(s[0] - (t - j * self.dt)), default=None)
-            if nearest is not None and abs(nearest[0] - (t - j * self.dt)) <= self.dt / 2:
-                history.append(nearest[1])
-        return history
+        return sample_history(samples, t, self.n_obs_steps, self.dt)
 
     def _known(self, t, tcp=None):
         """(known, weights) for a chunk observed at t: the last chunk at t, t + dt, ... while it lasts,
@@ -486,7 +478,7 @@ class BimanualPolicyNode:
                 # Scaling avoids overflow/underflow for finite nonzero model quats.
                 q /= scale[:, None]
                 q /= np.linalg.norm(q, axis=1)[:, None]
-            stamp = Time(nanoseconds=round(t * 1e9)).to_msg()
+            stamp = to_stamp(t)
             msg = RobotTrajectory()
             for header in (msg.joint_trajectory.header, msg.multi_dof_joint_trajectory.header):
                 header.stamp, header.frame_id = stamp, 'base'
@@ -494,16 +486,11 @@ class BimanualPolicyNode:
             if self.grippers:
                 msg.joint_trajectory.joint_names = ['left_gripper', 'right_gripper']
             for k, action in enumerate(actions):
-                ns = round(k * self.dt * 1e9)
-                duration = Duration(sec=ns // 1_000_000_000, nanosec=ns % 1_000_000_000)
-                transforms = []
-                for start in (self.sent.action_pose(i).start for i in range(len(ARMS))):
-                    tf = Transform()
-                    tf.translation.x, tf.translation.y, tf.translation.z = map(float, action[start : start + 3])
-                    tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w = map(
-                        float, action[start + 3 : start + 7]
-                    )
-                    transforms.append(tf)
+                duration = step_duration(k, self.dt)
+                transforms = [
+                    make_transform(action[start : start + 3], action[start + 3 : start + 7], Transform)
+                    for start in (self.sent.action_pose(i).start for i in range(len(ARMS)))
+                ]
                 msg.multi_dof_joint_trajectory.points.append(
                     MultiDOFJointTrajectoryPoint(transforms=transforms, time_from_start=duration)
                 )

@@ -52,6 +52,37 @@ def image_type(topic):
     return CompressedImage if topic.endswith('/compressed') else Image
 
 
+def to_stamp(t):
+    """Convert float seconds `t` to a ROS builtin_interfaces Time message."""
+    return Time(nanoseconds=round(t * 1e9)).to_msg()
+
+
+def step_duration(step, dt):
+    """Build a ROS Duration for `step` intervals of `dt` seconds using integer nanosecond arithmetic."""
+    ns = round(step * dt * 1e9)
+    return Duration(sec=ns // 1_000_000_000, nanosec=ns % 1_000_000_000)
+
+
+def make_transform(pos, quat, transform_cls=Transform):
+    """Build a geometry_msgs Transform from 3D translation and (x, y, z, w) quaternion."""
+    tf = transform_cls()
+    tf.translation.x, tf.translation.y, tf.translation.z = map(float, pos)
+    tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w = map(float, quat)
+    return tf
+
+
+def sample_history(samples, t, n_obs_steps, dt):
+    """The observations 1 .. n_obs_steps - 1 steps before t, oldest first: the sample nearest each,
+    if one is within half a step of it (none yet after a pause: the policy repeats the oldest)."""
+    history = []
+    for j in range(n_obs_steps - 1, 0, -1):
+        target = t - j * dt
+        nearest = min(samples, key=lambda s: abs(s[0] - target), default=None)
+        if nearest is not None and abs(nearest[0] - target) <= dt / 2:
+            history.append(nearest[1])
+    return history
+
+
 STALE = 0.5  # s: older inputs pause inference (camera stopped, bag paused)
 LOG_EVERY = 10.0  # s
 WARMUP = 2  # inferences left out of the latency (CUDA init)
@@ -202,16 +233,10 @@ class PolicyNode:
                 self.samples.append(observed[:2])
 
     def _history(self, t):
-        """The observations 1 .. n_obs_steps - 1 steps before t, oldest first: the sample nearest each,
-        if one is within half a step of it (none yet after a pause: the policy repeats the oldest)."""
+        """The observations 1 .. n_obs_steps - 1 steps before t, oldest first."""
         with self.lock:
             samples = list(self.samples)
-        history = []
-        for j in range(self.policy.n_obs_steps - 1, 0, -1):
-            nearest = min(samples, key=lambda s: abs(s[0] - (t - j * self.dt)), default=None)
-            if nearest is not None and abs(nearest[0] - (t - j * self.dt)) <= self.dt / 2:
-                history.append(nearest[1])
-        return history
+        return sample_history(samples, t, self.policy.n_obs_steps, self.dt)
 
     def _rtc_args(self, t, tcp):
         """(delay steps, the last chunk's actions from t on, relative to `tcp`) for Real-Time Chunking;
@@ -318,7 +343,7 @@ class PolicyNode:
     def _publish_attention(self, t):
         from inference.attention import overlay
 
-        stamp = Time(nanoseconds=round(t * 1e9)).to_msg()
+        stamp = to_stamp(t)
         for camera, (weights, view) in self.attention.maps().items():
             image = overlay(weights, view)
             msg = Image(height=image.shape[0], width=image.shape[1], encoding='rgb8', step=3 * image.shape[1])
@@ -330,18 +355,15 @@ class PolicyNode:
                 self.attention_part_pubs[camera, part].publish(to_image(array, stamp))
 
     def _publish(self, t, positions, rotations, triggers):
-        stamp = Time(nanoseconds=round(t * 1e9)).to_msg()
+        stamp = to_stamp(t)
         msg, path = RobotTrajectory(), Path()
         for header in (msg.joint_trajectory.header, msg.multi_dof_joint_trajectory.header, path.header):
             header.stamp, header.frame_id = stamp, 'base'
         msg.multi_dof_joint_trajectory.joint_names = [f'{self.arm}_tcp']
         msg.joint_trajectory.joint_names = [f'{self.arm}_gripper']
         for k, (p, q, trigger) in enumerate(zip(positions, rotations.as_quat(), triggers)):
-            offset = k * self.dt
-            duration = Duration(sec=int(offset), nanosec=int(round((offset - int(offset)) * 1e9)))
-            tf = Transform()
-            tf.translation.x, tf.translation.y, tf.translation.z = (float(x) for x in p)
-            tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w = (float(x) for x in q)
+            duration = step_duration(k, self.dt)
+            tf = make_transform(p, q)
             msg.multi_dof_joint_trajectory.points.append(
                 MultiDOFJointTrajectoryPoint(transforms=[tf], time_from_start=duration)
             )
