@@ -2,7 +2,8 @@
 # Live continual-correction training defaults (scripts/live_train).
 root: ./sessions/live
 serve_config: configs/baxter.yaml
-trainer_on: default
+# 'local', a named block in server.yaml, or blank to auto-detect (server.yaml if present, else local).
+trainer_on:
 trainer_gpu: 0
 trainer_recipe: training/offline.yaml
 trainer_set:

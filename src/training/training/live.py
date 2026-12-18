@@ -63,10 +63,6 @@ def run_py():
     return module
 
 
-def ssh_run(host: str, command: str, **kwargs):
-    return subprocess.run(['ssh', '-o', 'BatchMode=yes', host, command], **kwargs)
-
-
 def _proc_running(pattern: str) -> bool:
     out = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
     return any(pattern in line and 'bash -c' not in line for line in out.splitlines())
@@ -233,18 +229,52 @@ class Robot:
 
 
 class Trainer:
-    """Polls remote trainer status, models, and GPU metrics over SSH."""
+    """Polls trainer status, models, and GPU metrics (local or over SSH from server.yaml)."""
 
     def __init__(self, cfg, run):
-        srv = run_py().server(cfg['trainer_on'])
-        self.host, self.ssh, self.name = srv['host'], run_py().ssh, srv['host'].split('.')[0]
-        self.root = srv['root']
+        target = cfg.get('trainer_on')
+        use_local = target == 'local' or (not target and not (AI / 'server.yaml').exists())
+        if use_local:
+            self.is_local = True
+            self.host, self.name = None, 'local'
+            self.root = str((AI / cfg['root'] / 'runs').resolve())
+        else:
+            mod = run_py()
+            try:
+                srv = mod.server(None if not target else target)
+            except SystemExit:
+                srv = mod.server(None)
+            self.is_local = False
+            self.host, self.name = srv['host'], srv['host'].split('.')[0]
+            self.root = srv['root']
         self.use(run)
         threading.Thread(target=self._poll, daemon=True).start()
 
+    def exec(self, command: str, **kwargs):
+        if self.is_local:
+            return subprocess.run(['bash', '-c', command], **kwargs)
+        return subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', self.host, command], **kwargs)
+
+    def sync(self, src: str, dst: str, *, to_trainer: bool = True, exclude: str | None = None):
+        cmd = ['rsync', '-a']
+        if not self.is_local:
+            cmd += [f'--bwlimit={UPLOAD_KBPS}', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
+        if exclude:
+            cmd += ['--exclude', exclude]
+        if self.is_local:
+            Path(dst).mkdir(parents=True, exist_ok=True)
+            cmd += [src, dst]
+        elif to_trainer:
+            cmd += [src, f'{self.host}:{dst}']
+        else:
+            cmd += [f'{self.host}:{src}', dst]
+        subprocess.run(cmd, check=True, capture_output=True)
+
     def use(self, run):
         self.run = run
-        self.run_dir = f'{self.root}/runs/{run}' if run else None
+        self.run_dir = (
+            f'{self.root}/runs/{run}' if run and not self.is_local else (f'{self.root}/{run}' if run else None)
+        )
         self.live = f'{self.run_dir}/live' if run else None
         self.starting = None
         self.status, self.models, self.gpu, self.error = None, [], '', None
@@ -261,12 +291,16 @@ class Trainer:
             return
         cmd = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
-            'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,uuid --format=csv,noheader; '
-            'echo; nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader; '
+            'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,uuid --format=csv,noheader 2>/dev/null || true; '
+            'echo; nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader 2>/dev/null || true; '
             f'echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
         )
         try:
-            run, out = self.run, self.ssh(self.host, cmd)
+            run = self.run
+            res = self.exec(cmd, capture_output=True, text=True, timeout=20)
+            if res.returncode:
+                raise RuntimeError(res.stderr.strip() or f'exit {res.returncode}')
+            out = res.stdout
             if run != self.run:
                 return
             status, models, gpu, log = out.split('===')
@@ -284,7 +318,7 @@ class Trainer:
 
 
 class Sender:
-    """Rsyncs finished episode shards (with done.json last) to the trainer inbox."""
+    """Syncs finished episode shards (with done.json last) to the trainer inbox."""
 
     def __init__(self, session, trainer):
         self.trainer = trainer
@@ -322,11 +356,10 @@ class Sender:
                 sent = self.name(kind, src.name)
                 if sent in self.sent or sent in have:
                     continue
-                dst = f'{self.trainer.host}:{self.trainer.live}/episodes/{sent}/'
-                rsync = ['rsync', '-a', f'--bwlimit={UPLOAD_KBPS}', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20']
+                dst = f'{self.trainer.live}/episodes/{sent}/'
                 try:
-                    subprocess.run([*rsync, '--exclude', 'done.json', f'{src}/', dst], check=True, capture_output=True)
-                    subprocess.run([*rsync, str(src / 'done.json'), dst], check=True, capture_output=True)
+                    self.trainer.sync(f'{src}/', dst, to_trainer=True, exclude='done.json')
+                    self.trainer.sync(str(src / 'done.json'), dst, to_trainer=True)
                     self.sent.append(sent)
                     self.last, self.error = time.time(), None
                 except subprocess.CalledProcessError as e:
@@ -564,21 +597,20 @@ class App:
         self.stop_policy()
         self._set_status()
 
+    def _server_env(self) -> dict:
+        env = dict(os.environ)
+        if self.cfg.get('server_settings'):
+            env['RAI_SERVER_SETTINGS'] = str(self.cfg['server_settings'])
+        return env
+
     def stop_policy(self):
         self._session_gen += 1
         self.robot.engage(False)
         if self.server_up or self.selector.serving:
-            subprocess.run(
-                [
-                    'bash',
-                    '-c',
-                    'source launch/env.sh; scripts/stop; tmux kill-session -t rai_inference; scripts/server down',
-                ],
-                cwd=AI,
-                env={**os.environ, 'RAI_SERVER_SETTINGS': 'server.live.yaml'},
-                capture_output=True,
-                timeout=60,
-            )
+            teardown = 'source launch/env.sh; scripts/stop; tmux kill-session -t rai_inference'
+            if not self.trainer.is_local:
+                teardown += '; scripts/server down'
+            subprocess.run(['bash', '-c', teardown], cwd=AI, env=self._server_env(), capture_output=True, timeout=60)
         self.selector, self.loading, self.swapping, self.note = Selector(), None, None, ''
         self.server_up = False
         self.mode = 'hand'
@@ -655,7 +687,9 @@ class App:
             return
         tr = self.trainer
         if tr.live:
-            subprocess.Popen(['ssh', '-o', 'BatchMode=yes', tr.host, f'touch {tr.live}/reset'])
+            threading.Thread(
+                target=lambda: tr.exec(f'touch {tr.live}/reset', capture_output=True, timeout=15), daemon=True
+            ).start()
         session = AI / 'recorder' / 'data' / self.session.get()
         stamp = time.strftime('%Y%m%d_%H%M%S')
         for folder in (session, session / 'rollouts', self.sender.shards, self.sender.rollout_shards):
@@ -688,8 +722,7 @@ class App:
         tr = self.trainer
         if tr.live:
             threading.Thread(
-                target=lambda: ssh_run(
-                    tr.host,
+                target=lambda: tr.exec(
                     f'echo {n} > {tr.live}/min_episodes.tmp && mv {tr.live}/min_episodes.tmp {tr.live}/min_episodes',
                     capture_output=True,
                     timeout=15,
@@ -704,32 +737,72 @@ class App:
         run = f'live_{self.sender.session.lower()}_{datetime.now():%Y%m%d_%H%M}'
         values = {k: v if isinstance(v, str) else json.dumps(v) for k, v in self.cfg['trainer_set'].items()}
         values['train.live_min_episodes'] = str(self._min_eps())
+        log = self.run / 'logs' / f'{run}.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        runs = AI / 'recorder' / 'data' / self.sender.session / 'trainer_runs'
+        runs.mkdir(parents=True, exist_ok=True)
+        self.stop_policy()
+        self.note = f'starting {run}'
+
+        if self.trainer.is_local:
+            run_dir = Path(self.trainer.root) / run
+            (run_dir / 'live').mkdir(parents=True, exist_ok=True)
+            recipe = yaml.safe_load((AI / self.cfg['trainer_recipe']).read_text())
+            train_cfg = dict(recipe.get('train', {}))
+            for k, v in values.items():
+                if k.startswith('train.'):
+                    raw = yaml.safe_load(v) if isinstance(v, str) else v
+                    train_cfg[k.removeprefix('train.')] = (
+                        raw.replace('$RUN_DIR', str(run_dir)) if isinstance(raw, str) else raw
+                    )
+            command = [sys.executable, '-m', 'training.train', '--output_dir', str(run_dir / 'output')]
+            for key, val in train_cfg.items():
+                if val is None or val is False:
+                    continue
+                if val is True:
+                    command.append(f'--{key}')
+                elif isinstance(val, list):
+                    if val:
+                        command += [f'--{key}', *map(str, val)]
+                else:
+                    command += [f'--{key}', str(val)]
+            (runs / f'{run}.yaml').write_text(
+                yaml.safe_dump({'command': command, 'started': datetime.now().isoformat(timespec='seconds')})
+            )
+
+            def _launch_local():
+                self.trainer.exec('pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 2', capture_output=True)
+                env = {**os.environ, 'CUDA_VISIBLE_DEVICES': str(self.cfg['trainer_gpu'])}
+                with open(run_dir / 'job.log', 'wb') as out:
+                    subprocess.Popen(
+                        command, cwd=AI, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+                    )
+                self.note = ''
+                self.trainer.use(run)
+                save_session(self.sender.session, self.model_name, run)
+
+            threading.Thread(target=_launch_local, daemon=True).start()
+            return
+
         sets = [x for key, value in values.items() for x in ('--set', f'{key}={value}')]
+        on = self.cfg.get('trainer_on')
         command = [
             sys.executable,
             str(AI / 'training' / 'run.py'),
             'start',
             self.cfg['trainer_recipe'],
             run,
-            '--on',
-            self.cfg['trainer_on'],
+            *(['--on', str(on)] if on else []),
             '--gpu',
             str(self.cfg['trainer_gpu']),
             *sets,
         ]
-        log = self.run / 'logs' / f'{run}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        runs = AI / 'recorder' / 'data' / self.sender.session / 'trainer_runs'
-        runs.mkdir(parents=True, exist_ok=True)
         (runs / f'{run}.yaml').write_text(
             yaml.safe_dump({'command': command[1:], 'started': datetime.now().isoformat(timespec='seconds')})
         )
-        self.stop_policy()
-        self.note = f'starting {run}'
 
         def _launch():
-            ssh_run(
-                self.trainer.host,
+            self.trainer.exec(
                 'pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5',
                 capture_output=True,
                 timeout=60,
@@ -817,8 +890,7 @@ class App:
             tr = self.trainer
             if tr.live:
                 request = json.dumps({'save': self.model_name, 'load': model})
-                ssh_run(
-                    tr.host,
+                tr.exec(
                     f'cat > {tr.live}/switch.tmp && mv {tr.live}/switch.tmp {tr.live}/switch',
                     input=request.encode(),
                     capture_output=True,
@@ -939,8 +1011,7 @@ class App:
         log.parent.mkdir(parents=True, exist_ok=True)
         try:
             snap = f'{tr_live}/served/{m}_{time.strftime("%H%M%S")}'
-            remote = ssh_run(
-                tr.host,
+            remote = tr.exec(
                 f'set -e; src=$(ls -d {tr_live}/models/{m}/checkpoints/*/pretrained_model | tail -1); '
                 f'mkdir -p {snap}; cp -al "$src" {snap}/; echo {snap}/pretrained_model',
                 capture_output=True,
@@ -950,19 +1021,15 @@ class App:
             ).stdout.split()[-1]
             if gen != self._session_gen:
                 return
-            subprocess.run(
-                ['rsync', '-a', '--exclude', 'model.safetensors', f'{tr.host}:{remote}/', f'{local}/'],
-                check=True,
-                capture_output=True,
-                timeout=60,
-            )
+            if not tr.is_local:
+                tr.sync(f'{remote}/', f'{local}/', to_trainer=False, exclude='model.safetensors')
             info = next((x for x in tr.models if x['model'] == m), {})
             tasks = sorted({e.rsplit('_episode_', 1)[0].replace('_', ' ') for e in info.get('episodes', [])})
             if tasks:
                 record = json.dumps({'datasets': ['live'], 'tasks': tasks})
-                (local / 'trained_on.json').write_text(record)
-                ssh_run(
-                    tr.host,
+                if not tr.is_local:
+                    (local / 'trained_on.json').write_text(record)
+                tr.exec(
                     f'rm -f {remote}/trained_on.json; cat > {remote}/trained_on.json',
                     input=record.encode(),
                     check=True,
@@ -976,16 +1043,17 @@ class App:
                 return
             if self.swapping:
                 self.server_up, self.swapping, self.loading, self.load_started = False, None, m, time.time()
+            serve_cmd = (
+                f'exec scripts/run_inference --model {shlex.quote(remote)} --config {shlex.quote(str(self.served_config()))}'
+                if tr.is_local
+                else f'exec scripts/run_inference --server --model {shlex.quote(str(local))} '
+                f'--serve-model {shlex.quote(remote)} --config {shlex.quote(str(self.served_config()))}'
+            )
             with open(log, 'ab') as out:
                 done = subprocess.run(
-                    [
-                        'bash',
-                        '-c',
-                        f'exec scripts/run_inference --server --model {local} --serve-model {remote} '
-                        f'--config {self.served_config()}',
-                    ],
+                    ['bash', '-c', serve_cmd],
                     cwd=AI,
-                    env={**os.environ, 'RAI_SERVER_SETTINGS': 'server.live.yaml'},
+                    env=self._server_env(),
                     stdout=out,
                     stderr=subprocess.STDOUT,
                     stdin=subprocess.DEVNULL,
