@@ -671,6 +671,19 @@ class App:
         env = dict(os.environ)
         if self.cfg.get('server_settings'):
             env['RAI_SERVER_SETTINGS'] = str(self.cfg['server_settings'])
+            return env
+        if not self.trainer.is_local and (AI / 'server.yaml').exists():
+            srv_cfg = yaml.safe_load((AI / 'server.yaml').read_text()) or {}
+            srv_cfg['host'] = self.trainer.host
+            srv_cfg['models'] = self.trainer.root
+            gpu_ids = [ln.split(',')[0].strip() for ln in self.trainer.gpu.splitlines() if ln.count(',') == 4]
+            other = [g for g in gpu_ids if g != str(self.cfg['trainer_gpu'])]
+            if other:
+                srv_cfg['gpu'] = int(other[0])
+            path = self.run / 'server.yaml'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(yaml.safe_dump(srv_cfg, sort_keys=False))
+            env['RAI_SERVER_SETTINGS'] = str(path)
         return env
 
     def stop_policy(self):
