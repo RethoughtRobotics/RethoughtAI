@@ -150,11 +150,12 @@ def job_script(
         f'{recipe["hub_owner"]}/{run}_ckpt',
     ]
     fetch = [(recipe['dataset'], 'dataset', recipe['revision'], data)]
-    if 'init_from' in recipe:
-        model = f'$DATA/{recipe["init_from"].split("/")[-1]}@{recipe["init_revision"]}'
-        fetch.append((recipe['init_from'], 'model', recipe['init_revision'], model))
+    if recipe.get('init_from'):
+        init_rev = recipe.get('init_revision') or 'main'
+        model = f'$DATA/{recipe["init_from"].split("/")[-1]}@{init_rev}'
+        fetch.append((recipe['init_from'], 'model', init_rev, model))
         command += ['--init_from', model]
-    if recipe.get('extra'):
+    if (recipe.get('extra') or {}).get('dataset'):
         extra = recipe['extra']
         extra_dir = f'$DATA/{extra["dataset"].split("/")[-1]}@{extra["revision"]}'
         fetch.append((extra['dataset'], 'dataset', extra['revision'], extra_dir))
@@ -165,7 +166,7 @@ def job_script(
             '--corrections_dir',
             extra_dir.replace('$DATA', '$LOCAL'),
         ]
-        if 'weight' in extra:  # a fixed sampling weight; a round recipe sets its mix by replay and passes instead
+        if extra.get('weight') is not None:
             command += ['--corrections_weight', str(extra['weight'])]
     train = dict(recipe['train'])
     if smoke:

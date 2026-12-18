@@ -1,0 +1,43 @@
+---
+# Offline training recipe (from scratch, or fine-tuning / correction round with init_from + extra).
+# Usage:
+#   training/run.py start training/offline.yaml RUN --set dataset=OWNER/NAME --set revision=COMMIT
+#   training/run.py start training/offline.yaml RUN --set init_from=OWNER/MODEL --set extra.dataset=OWNER/EXTRA
+dataset:
+revision:
+init_from:
+init_revision:
+extra:
+  dataset:
+  revision:
+  weight:
+hub_owner:
+
+train:
+  policy_type: multi_task_dit
+  actions: relative6d
+  vision_encoder: dinov3
+  vision_model: facebook/dinov3-vits16plus-pretrain-lvd1689m
+  image_size: 160
+  n_obs_steps: 1
+  n_action_steps: 20
+  compile: true
+  augment: abc
+  augment_geometric: [all]
+  lr: 1.0e-4
+  vision_lr_multiplier: 0.1
+  schedule: wsd
+  warmup_steps: 250
+  decay_at: [15000, 30000]
+  decay_frac: 0.1
+  decay_shape: linear
+  steps: 30000
+  batch_size: 96
+  seed: 0
+  train_episodes:
+  val_episodes: []
+  save_freq: 5000
+  val_freq: 2000
+  log_freq: 100
+  num_workers: 8
+  wandb_project:

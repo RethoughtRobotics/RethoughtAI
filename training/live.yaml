@@ -1,10 +1,10 @@
 ---
-# Shared defaults for live continual-correction training (scripts/live_train).
+# Live continual-correction training defaults (scripts/live_train).
 root: /media/andnetdeboer/writable/sessions/live
 serve_config: configs/baxter.yaml
 trainer_on: lab
 trainer_gpu: 1
-trainer_recipe: training/fast.yaml
+trainer_recipe: training/offline.yaml
 trainer_set:
   dataset: andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted
   revision: aa92905e1bd650d96ae8f48dd4951140e52eeddb
