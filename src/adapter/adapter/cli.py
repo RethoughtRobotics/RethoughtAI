@@ -170,7 +170,8 @@ def lerobot(
         if (i.get('export_time') or i.get('time')) == 'capture'
     ]
     arm, fps = cfg['inference']['arm'], cfg['inference']['fps']
-    arms = arms.split(',') if arms else [arm]
+    raw_arms = arms.split(',') if arms else [arm]
+    arms = ['left', 'right'] if raw_arms == ['both'] else raw_arms
     others = {'left', 'right'} - set(arms)
     cameras = {
         topic: key for topic, key in cameras.items() if not any(o in topic for o in others)

@@ -279,9 +279,11 @@ def start(args) -> None:
         sys.exit(f'{HISTORY / run} exists: a run name is used once')
     if 'lerobot_commit' in recipe:
         sys.exit('remove lerobot_commit from the recipe: pyproject.toml pins the one rethought_lerobot commit')
-    lerobot = git(LEROBOT, 'rev-parse', '--verify', f'{lerobot_commit()}^{{commit}}')
-    if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
-        sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
+    lerobot = lerobot_commit()
+    if not is_live and (LEROBOT / '.git').exists():
+        lerobot = git(LEROBOT, 'rev-parse', '--verify', f'{lerobot}^{{commit}}')
+        if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
+            sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
     trainer = git(ROOT, 'rev-parse', 'HEAD')
     if not is_live and not git(ROOT, 'branch', '-r', '--contains', trainer):
         sys.exit(f'rethought_ai {trainer[:12]} is not pushed: a run must be reproducible from public code')
