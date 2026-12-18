@@ -285,9 +285,12 @@ class Trainer:
             except Exception as e:
                 self.error = str(e).splitlines()[-1] if str(e) else type(e).__name__
             return
+        need_hist = not self.history
+        hist_cmd = f'cat {self.live}/history.jsonl 2>/dev/null || true' if need_hist else ''
         cmd = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
-            f'echo ===; {gpu_cmd}; echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
+            f'echo ===; {gpu_cmd}; echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160; '
+            f'echo ===; {hist_cmd}'
         )
         try:
             run = self.run
@@ -296,9 +299,11 @@ class Trainer:
                 raise RuntimeError(res.stderr.strip() or f'exit {res.returncode}')
             if run != self.run:
                 return
-            status, models, gpu, log = res.stdout.split('===')
+            status, models, gpu, log, hist = res.stdout.split('===')
             self.starting = log.strip().split(' INFO ')[-1] or 'job not started'
             self.gpu, self.error = gpu.strip(), None
+            if need_hist and hist.strip():
+                self.history = [tuple(json.loads(line)) for line in hist.splitlines() if line.strip()]
             if not status.strip():
                 return
             self.status = json.loads(status)

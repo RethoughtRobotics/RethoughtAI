@@ -1172,6 +1172,9 @@ def live_rounds(
     state = dict(step=0, since=0, sps=0.0, models=len([d for d in (live / 'models').iterdir() if d.name.isdigit()]))
 
     def status(phase, **extra):
+        now = time.time()
+        loss_val = float(np.mean(losses)) if losses else None
+        lr_val = optimizer.param_groups[0]['lr']
         tmp = live / 'status.json.tmp'
         tmp.write_text(
             json.dumps(
@@ -1182,14 +1185,17 @@ def live_rounds(
                     owed=quota.owed,
                     episodes=episodes,
                     min_episodes=min_episodes,
-                    loss=float(np.mean(losses)) if losses else None,
-                    updated=time.time(),
-                    lr=optimizer.param_groups[0]['lr'],
+                    loss=loss_val,
+                    updated=now,
+                    lr=lr_val,
                     **extra,
                 )
             )
         )
         tmp.replace(live / 'status.json')
+        if phase in ('training', 'decaying') and loss_val is not None:
+            with open(live / 'history.jsonl', 'a') as hist:
+                hist.write(json.dumps([now, state['step'], loss_val, quota.owed, lr_val, phase]) + '\n')
 
     def arrived():
         known = {e['name'] for e in episodes}
@@ -1257,6 +1263,11 @@ def live_rounds(
                 shutil.copytree(back / name, live / name, dirs_exist_ok=True)
             else:
                 (back / name).rename(live / name)
+        if (back / 'history.jsonl').exists():
+            if copy:
+                shutil.copy(back / 'history.jsonl', live / 'history.jsonl')
+            else:
+                (back / 'history.jsonl').rename(live / 'history.jsonl')
         policy.load_state_dict(saved['policy'])
         load_optimizer_state(optimizer, saved['optimizer'])
         scheduler.load_state_dict(saved['scheduler'])
@@ -1296,6 +1307,8 @@ def live_rounds(
             for name in ('episodes', 'models'):
                 (live / name).rename(live / f'{name}_before_{stamp}')
                 (live / name).mkdir()
+            if (live / 'history.jsonl').exists():
+                (live / 'history.jsonl').rename(live / f'history_before_{stamp}.jsonl')
             policy.load_state_dict(untrained)
             optimizer.state.clear()
             for group, lr in zip(optimizer.param_groups, lrs0, strict=True):
@@ -1332,6 +1345,8 @@ def live_rounds(
             )
             for name in ('episodes', 'models'):
                 (live / name).rename(keep / name)
+            if (live / 'history.jsonl').exists():
+                (live / 'history.jsonl').rename(keep / 'history.jsonl')
             parts.clear()
             quota = QuotaSampler([], args.replay, args.batch_size, torch.Generator().manual_seed(args.seed))
             back = live / 'saved' / request['load'] if request.get('load') else None
