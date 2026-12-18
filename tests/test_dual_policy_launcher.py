@@ -59,9 +59,9 @@ def test_dual_policy_uses_each_arms_own_topics(tmp_path, selection):
     assert len(commands) == 2
     for arguments, arm in zip(commands, ('left', 'right')):
         assert option(arguments, '--arm') == arm
-        assert option(arguments, '--input') == 'vr'
+        assert option(arguments, '--input') == 'plan'
         assert option(arguments, '--vr-config') == 'vr_axes_policy.yaml'
-        assert option(arguments, '--vr-topic') == f'/policy/{arm}/target'
+        assert '--vr-topic' not in arguments
         assert option(arguments, '--vr-trigger-topic') == f'/policy/{arm}/trigger'
         assert arguments.count('--vr-trigger-topic') == 1
         assert arguments.count('--no-gripper') == 1
@@ -96,8 +96,8 @@ def test_single_arm_and_recorder_selection(tmp_path, arm, form, policy):
     assert option(arguments, '--arm') == arm
     assert '--no-gripper' in arguments
     if policy:
-        assert option(arguments, '--input') == 'vr'
-        assert option(arguments, '--vr-topic') == f'/policy/{arm}/target'
+        assert option(arguments, '--input') == 'plan'
+        assert '--vr-topic' not in arguments
         assert option(arguments, '--vr-trigger-topic') == f'/policy/{arm}/trigger'
         assert option(arguments, '--vr-config') == 'vr_axes_policy.yaml'
     else:
@@ -161,11 +161,11 @@ def test_launcher_bash_syntax():
     assert result.returncode == 0, result.stderr
 
 
-def test_policy_target_follows_each_arms_target_stream_through_the_servo(tmp_path):
-    commands = teleop_arguments(render_commands(tmp_path, '--policy-target', '--no-gripper'))
+def test_policy_plan_with_torque_passes_torque_per_arm(tmp_path):
+    commands = teleop_arguments(render_commands(tmp_path, '--policy-plan', '--torque', '--no-gripper'))
     assert len(commands) == 2
     for arguments, arm in zip(commands, ('left', 'right')):
-        assert option(arguments, '--input') == 'vr'  # the VR servo, as for a policy trained on teleop goals
-        assert option(arguments, '--vr-topic') == f'/policy/{arm}/target'
+        assert option(arguments, '--input') == 'plan'
+        assert '--torque' in arguments
         assert option(arguments, '--vr-trigger-topic') == f'/policy/{arm}/trigger'
         assert option(arguments, '--vr-config') == 'vr_axes_policy.yaml'
