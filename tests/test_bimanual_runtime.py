@@ -244,60 +244,6 @@ def test_arm_offset_must_be_three_finite_numbers():
         make_runtime(cfg)
 
 
-def test_height_corrector_adds_per_step_offsets_at_the_arms_height(tmp_path):
-    grid = np.array([-1.0, 1.0])
-    offsets = np.array([[0.0, -0.01, -0.02], [0.0, -0.03, -0.06]])  # 3 steps; z -1 and +1 m
-    np.savez(tmp_path / 'hc.npz', z=grid, offsets=offsets)
-    cfg = deepcopy(CFG)
-    cfg['arms']['left']['height_corrector'] = str(tmp_path / 'hc.npz')
-    rt, node = make_runtime(cfg)
-    engage(rt, node)
-    deliver(node, chunk(node.time))
-    left, right = rt.arms.values()
-    z = left.tcp[0][2]
-    want = np.array([np.interp(z, grid, offsets[:, k]) for k in range(3)])
-    assert np.allclose(
-        left.chunks[0].positions[:, 2], [want[0], want[1], want[2], want[2]]
-    )  # past the table: last step
-    assert np.allclose(right.chunks[0].positions[:, 2], 0.0)
-
-
-def test_stall_push_lowers_a_stalled_arms_plans_and_resets_on_release():
-    cfg = deepcopy(CFG)
-    cfg['arms']['left']['stall_push'] = {'cap': 0.06, 'ramp': 2.0}
-    rt, node = make_runtime(cfg)
-    engage(rt, node)
-    push = rt.stall_pushes['left']
-    push.mode, push.push = 'holding', 0.03  # as built during an earlier stall
-    deliver(node, chunk(node.time))
-    left, right = rt.arms.values()
-    assert np.all(left.chunks[0].positions[:, 2] <= -0.03 + 1e-9) and np.allclose(right.chunks[0].positions[:, 2], 0.0)
-    rt._release(node.time)
-    assert push.push == 0.0 and push.mode == 'idle'
-
-
-def test_stall_push_reads_intent_from_the_raw_plan_not_the_offset():
-    cfg = deepcopy(CFG)
-    cfg['arms']['left']['offset'] = [0.0, 0.0, -0.05]
-    cfg['arms']['left']['stall_push'] = {'cap': 0.06, 'ramp': 2.0}
-    rt, node = make_runtime(cfg)
-    engage(rt, node)
-    push = rt.stall_pushes['left']
-    seen = []
-    push.update = lambda now, t, z: seen.append(np.array(z)) or 0.0
-    deliver(node, chunk(node.time))
-    assert np.allclose(seen[0], 0.0)  # the plan as sent; the -5 cm offset is not intent
-    assert np.allclose(rt.arms['left'].chunks[0].positions[:, 2], -0.05)
-
-
-def test_height_corrector_table_is_validated(tmp_path):
-    np.savez(tmp_path / 'hc.npz', z=np.array([1.0, -1.0]), offsets=np.zeros((2, 3)))
-    cfg = deepcopy(CFG)
-    cfg['arms']['left']['height_corrector'] = str(tmp_path / 'hc.npz')
-    with pytest.raises(ValueError, match='height_corrector'):
-        make_runtime(cfg)
-
-
 @pytest.mark.parametrize('stale', ['left', 'right'])
 def test_stale_releases_both_same_tick_then_recovers_from_fresh_chunks(stale):
     rt, node = make_runtime()

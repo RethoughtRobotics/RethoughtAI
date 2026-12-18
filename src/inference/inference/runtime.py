@@ -4,7 +4,6 @@ Streams merged action chunks to `baxter_teleop` via per-arm pose/path/trigger pu
 A cuff squeeze pauses execution cleanly without ending the episode; release resumes on fresh chunks.
 """
 
-import pathlib
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -20,7 +19,6 @@ from std_msgs.msg import Bool, Empty, Float32
 from std_srvs.srv import SetBool
 
 from .claim import Owner
-from .stall_push import StallPush
 
 TCP_STALE = 0.2  # s
 APPROACH_SPEED = (0.05, np.radians(15.0))  # m/s, rad/s toward a start pose
@@ -374,30 +372,12 @@ class Runtime:
         self._steering = {name: False for name in arm_names}
 
         self.offsets = {}
-        self.height_correctors = {}
-        self.stall_pushes = {}
         for name in arm_names:
             arm_cfg = cfg['arms'][name]
             offset = np.asarray(arm_cfg.get('offset', (0.0, 0.0, 0.0)), dtype=float)
             if offset.shape != (3,) or not np.isfinite(offset).all():
                 raise ValueError(f'{name} offset must be three finite numbers (m)')
             self.offsets[name] = offset
-            path = arm_cfg.get('height_corrector')
-            if path:
-                table = np.load(pathlib.Path(__file__).resolve().parents[3] / path)
-                z, offsets = np.asarray(table['z'], float), np.asarray(table['offsets'], float)
-                if (
-                    z.ndim != 1
-                    or offsets.shape[0] != len(z)
-                    or not (np.diff(z) > 0).all()
-                    or not np.isfinite(offsets).all()
-                ):
-                    raise ValueError(
-                        f'{name} height_corrector must hold increasing z and finite (len(z), steps) offsets'
-                    )
-                self.height_correctors[name] = (z, offsets)
-            if arm_cfg.get('stall_push'):
-                self.stall_pushes[name] = StallPush(**arm_cfg['stall_push'])
 
         if isinstance(start, tuple) and len(arm_names) == 1:
             start = {arm_names[0]: start}
@@ -490,8 +470,6 @@ class Runtime:
             arm.tcp = None
             return
         arm._on_tcp(msg)
-        if name in self.stall_pushes:
-            self.stall_pushes[name].observe(self._now(), p.z)
 
     def _tcp_fresh(self, now):
         return all(arm.tcp is not None and 0 <= now - arm.tcp[2] < TCP_STALE for arm in self.arms.values())
@@ -555,8 +533,6 @@ class Runtime:
             arm.chunks, arm.segment, arm.entry, arm.approach = [], None, None, None
             arm.accept_after, arm.ref, arm.last_goal = np.inf, None, None
             arm.settled = self.settled
-        for push in self.stall_pushes.values():
-            push.reset()
         if was_engaged:
             self._announce()
 
@@ -633,12 +609,6 @@ class Runtime:
                     return
                 p, q = poses[name]
                 points = np.array(p[:n]) + self.offsets[name]
-                if name in self.height_correctors:
-                    z, offsets = self.height_correctors[name]
-                    step = np.array([np.interp(arm.tcp[0][2], z, offsets[:, k]) for k in range(offsets.shape[1])])
-                    points[:, 2] += step[np.minimum(np.arange(len(points)), len(step) - 1)]
-                if name in self.stall_pushes:
-                    points[:, 2] -= self.stall_pushes[name].update(now, times[:n], np.array(p[:n])[:, 2])
                 trigger = None if triggers is None else triggers[name][:n].copy()
                 chunks[name] = Chunk(times[:n].copy(), points, Rotation.from_quat(q[:n]), trigger, now)
         except (ValueError, TypeError, OverflowError):
