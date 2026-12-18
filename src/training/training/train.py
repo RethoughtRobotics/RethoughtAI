@@ -1121,6 +1121,16 @@ def train(args):
     logger.info('Training complete.')
 
 
+def _reset_video_decoder_cache(_worker_id: int = 0) -> None:
+    """Clear inherited torchcodec FFmpeg decoders so forked DataLoader workers never share file descriptors."""
+    try:
+        from lerobot.datasets.video_utils import _default_decoder_cache
+
+        _default_decoder_cache.clear()
+    except Exception:
+        pass
+
+
 def live_rounds(
     live,
     args,
@@ -1190,6 +1200,7 @@ def live_rounds(
             num_workers=args.num_workers,
             pin_memory=device.type == 'cuda',
             collate_fn=collate_fn,
+            worker_init_fn=_reset_video_decoder_cache if args.num_workers > 0 else None,
             prefetch_factor=2 if args.num_workers > 0 else None,
             persistent_workers=args.num_workers > 0,
         )
@@ -1205,6 +1216,7 @@ def live_rounds(
         ds = FitFrames(template, camera_keys, fit) if fit else template
         one = (collate_fn or torch.utils.data.default_collate)([ds[0]] * args.batch_size)
         warm_up(prepared({k: torch.zeros_like(v) if torch.is_tensor(v) else v for k, v in one.items()}))
+        _reset_video_decoder_cache()
         logger.info('live: compiled, waiting for the first episode')
     normalized = False
     if restat is not None and args.live_stats:  # a session restarted: the normalization its first episode set
