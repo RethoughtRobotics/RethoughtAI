@@ -2,65 +2,42 @@
 # Run a downloaded policy checkpoint (models/<name>_*/step-<N>/) on the arm, in tmux.
 # Usage: scripts/run_inference --NAME [STEP] [options]
 #        scripts/run_inference --model DIR|REPO [--revision REV] [options]
-#   --NAME       checkpoint name or a unique prefix, e.g. --act, --smolvla_CupToContainer
+#   --NAME       checkpoint name or a unique prefix, e.g. --multi_task_dit, --smolvla
 #   STEP         training step (default: newest)
 #   --model M    a checkpoint directory or Hub repo (user/name) instead of a downloaded --NAME
 #   --revision R with a Hub --model: its branch, tag or commit (e.g. step-030000)
-#   --adapter D  VITA adapter directory (inference.lora): LoRA on the checkpoint's flow net or the
-#                modules its adapter.json names (ttt update's lora_obs, lora_dec, lora_all), or tuned
-#                weights (ttt update's full, flow, flow_last)
-#   --alpha A    with --adapter: its weight, 0 the base exactly, 1 the adapted (default 1)
-#   --explore-sigma S  VITA: plan from z0 + S eps, eps seeded and fixed for the run (inference.explore)
-#   --explore-seed N   with --explore-sigma: the seed of eps (default 0)
-#   --flow-noise S     with --explore-sigma: Gaussian noise of this size per flow step
-#   --record FILE      with --explore-sigma: append every plan (latents, log-probabilities) to FILE
 #   --episode N  sim: shadow rollout of recorded episode N (default 4); refused with live cameras
-#                or a bag directory (a two-arm sweep segment: tools in reports/2026-12-09-sweep-shadow)
-#   --replay BAG two-arm (*SweepTrash*): serve this kinesthetic recording in place of the network, as the
+#                or a bag directory
+#   --replay BAG two-arm: serve this kinesthetic recording in place of the network, as the
 #                checkpoint runs (inference serve --replay); scripts/start once the arms are at its start
 #   --server [HOST]  serve the policy on a GPU machine (scripts/server); HOST defaults to server.yaml's
 #   --serve-model P  with --server: serve P, a checkpoint already on the server (e.g. a live trainer's model);
 #                --model is then a local copy of its config files, which the runtime here reads
-#   --config F   RethoughtAI config (default: configs/baxter.yaml; *SweepTrash*: baxter_bimanual.yaml)
+#   --config F   RethoughtAI config (default: configs/baxter.yaml)
 #   --device D   torch device (default: cuda)
 #   --list       list the downloaded checkpoints
 #   --resolve    print the checkpoint folder it would run, and exit
-# Teleop first: baxter_sdk scripts/run_teleop.sh --left --policy (two arms: --both --policy --no-gripper).
+# Teleop first: ros2 launch baxter_bringup robot.launch.py mode:=policy arm:=both
 # Then scripts/start connects the policy, scripts/stop holds the arm, scripts/home sends it home.
 
 # The policy runs in the top pane, a shell below has scripts/start typed. On the real robot the
 # policy watches its cameras; with none up (the sim) it runs a shadow rollout of a recorded episode.
 # Examples:
-#   scripts/run_inference --act 100000
-#   scripts/run_inference --smolvla_CupToContainer 30000 --episode 24
-#   scripts/run_inference --smolvla_CupToContainer_wrist   newest checkpoint (wrist camera only)
-#   scripts/run_inference --multitaskdit                   MultiTask DiT (BlueCupToContainer)
-#   scripts/run_inference --BlueCupDit_ep_5                same DiT trained on 5 episodes (scripts/pull_bluecup_dit)
-#   scripts/run_inference --groot                          GR00T N1.7 3B: needs a GPU with ~10 GB (--device: torch device)
-#   scripts/run_inference --vita_BlueCupRedContainer_kin_pose 70000
-#   scripts/run_inference --vita_BlueCupRedContainer_kin_lead640ms 80000
-#   scripts/run_inference --vita_SweepTrash_Kin 50000      automatically uses baxter_bimanual.yaml
-#   scripts/run_inference --multi_task_dit_SweepTrash_Kin-Full_inpainted_minimax 30000   any *SweepTrash*: bimanual; full name if ambiguous
-#   scripts/run_inference --multi_task_dit_kin_pose_combo_30k_r5h100 30000   kinesthetic cup MultiTask DiT
-#   scripts/run_inference --model andnetdeboer/vita_X --revision step-030000 --adapter adapters/t1 --alpha 0.5
+#   scripts/run_inference --multi_task_dit 30000
+#   scripts/run_inference --smolvla 30000 --episode 24
+#   scripts/run_inference --model <user>/<checkpoint_repo> --revision step-030000
 
 set -eo pipefail
 cd "$(dirname "$0")/.."
 
 NAME="" STEP="" EPISODE="" CONFIG=configs/baxter.yaml DEVICE=cuda RESOLVE="" LIST="" CONFIG_GIVEN=""
 SERVER="" SERVER_HOST="" SERVE_MODEL=""
-MODEL="" REVISION="" ADAPTER="" ALPHA="" SIGMA="" NOISE_SEED="" FLOW_NOISE="" RECORD="" REPLAY="" NO_GRIPPER=""
+MODEL="" REVISION="" REPLAY="" NO_GRIPPER=""
 while (( $# )); do
     case "$1" in
         --model) MODEL="$2"; shift ;;
         --revision) REVISION="$2"; shift ;;
-        --adapter) ADAPTER="$(realpath "$2")"; shift ;;
         --replay) REPLAY="$(realpath "$2")"; shift ;;
-        --alpha) ALPHA="$2"; shift ;;
-        --explore-sigma) SIGMA="$2"; shift ;;
-        --explore-seed) NOISE_SEED="$2"; shift ;;
-        --flow-noise) FLOW_NOISE="$2"; shift ;;
-        --record) RECORD="$(realpath -m "$2")"; shift ;;
         --resolve) RESOLVE=1 ;;
         --server) SERVER=1; [[ -n "${2:-}" && "$2" != --* ]] && { SERVER_HOST="$2"; shift; } ;;
         --serve-model) SERVE_MODEL="$2"; shift ;;
@@ -80,14 +57,11 @@ if [[ -n "$LIST" ]]; then
     exit 0
 fi
 [[ -z "$SERVE_MODEL" || -n "$SERVER" ]] || { echo "--serve-model needs --server" >&2; exit 2; }
-[[ -z "$ALPHA" || -n "$ADAPTER" ]] || { echo "--alpha needs --adapter" >&2; exit 2; }
-[[ -n "$SIGMA" || -z "$NOISE_SEED$FLOW_NOISE$RECORD" ]] || { echo "--explore-seed, --flow-noise and --record need --explore-sigma" >&2; exit 2; }
-[[ -z "$ADAPTER" || -f "$ADAPTER/adapter.json" ]] || { echo "--adapter $ADAPTER: no adapter.json there" >&2; exit 2; }
 if [[ -n "$MODEL" ]]; then
     [[ -z "$NAME" ]] || { echo "Give --model or --$NAME, not both" >&2; exit 2; }
     [[ ! -d "$MODEL" ]] || MODEL="$(realpath "$MODEL")"
 else
-    [[ -n "$NAME" ]] || { echo "Name a model: scripts/run_inference --act 100000 (models: $(find models -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null))" >&2; exit 2; }
+    [[ -n "$NAME" ]] || { echo "Name a model: scripts/run_inference --multi_task_dit 30000 (models: $(find models -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null))" >&2; exit 2; }
 
     # models/<name> exactly, else models/<name>_* (those with step-<N>, if given); then its step-<N>
     # (newest without a step)
@@ -129,7 +103,7 @@ else
     MODEL="${matches[${#matches[@]}-1]}"
 fi
 [[ -n "$RESOLVE" ]] && { echo "$MODEL"; exit 0; }
-[[ -z "$SERVER" || -z "$ADAPTER$REPLAY$SIGMA" ]] || { echo "--server takes no --adapter, --replay or --explore-sigma" >&2; exit 2; }
+[[ -z "$SERVER" || -z "$REPLAY" ]] || { echo "--server takes no --replay" >&2; exit 2; }
 if [[ "$NAME" == *SweepTrash* && -z "$CONFIG_GIVEN" ]]; then
     CONFIG=configs/baxter_bimanual.yaml
 fi
@@ -163,8 +137,7 @@ for topic in $(python3 -c "import yaml,sys; print(*(c['topic'] for c in yaml.saf
     [[ "$(timeout 5 ros2 topic info "$topic" 2>/dev/null)" =~ Publisher\ count:\ [1-9] ]] && live+=("$topic")
 done
 LAUNCH="ros2 launch launch/policy.launch.py model:=$MODEL config:=$CONFIG device:=$DEVICE"
-LAUNCH+="${REVISION:+ revision:=$REVISION}${ADAPTER:+ adapter:=$ADAPTER}${ALPHA:+ alpha:=$ALPHA}${REPLAY:+ replay:=$REPLAY}"
-LAUNCH+="${SIGMA:+ explore_sigma:=$SIGMA}${NOISE_SEED:+ explore_seed:=$NOISE_SEED}${FLOW_NOISE:+ flow_noise:=$FLOW_NOISE}${RECORD:+ record:=$RECORD}"
+LAUNCH+="${REVISION:+ revision:=$REVISION}${REPLAY:+ replay:=$REPLAY}"
 LAUNCH+="${NO_GRIPPER:+ no_gripper:=true}"
 if (( ${#live[@]} )); then
     [[ -z "$EPISODE" ]] || { echo "--episode $EPISODE: the robot's cameras are up (${live[*]}), and a shadow rollout would mix their frames with the bag's" >&2; exit 2; }

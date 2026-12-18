@@ -328,16 +328,6 @@ def load_config(path):
         return PreTrainedConfig.from_pretrained(tmp)
 
 
-def check_adapter(policy_type, adapter):
-    """An adapter this policy type loads: a LoRA or nudge one on the Multi-Task DiT."""
-    from inference import lora
-
-    kind = lora.meta(adapter).get('kind')
-    if policy_type == 'multi_task_dit' and kind in (None, 'nudge'):
-        return
-    raise ValueError(f'{adapter}: a {kind or "LoRA"} adapter is for Multi-Task DiT checkpoints, not {policy_type}')
-
-
 def record_encoding(encoder, sink):
     """Wrap `encoder.encode` so each call also keeps its first item, as float32 numpy, in `sink.z`."""
     original = encoder.encode
@@ -367,14 +357,6 @@ class LeRobotPolicy:
 
     With `rtc` (RTCConfig fields): `prev`, the unexecuted actions of the current chunk, is inpainted
     over the first `delay` steps (Real-Time Chunking).
-    With `adapter` (a lora.save directory), VITA runs with that LoRA adapter at `alpha` (0: the base
-    exactly), on the flow net or the modules its adapter.json names as root; with a weights adapter
-    (lora.save_weights: ttt update's full, flow, flow_last), its weights blended with the base's by
-    `alpha` (0 the base, 1 the tuned weights exactly); with a head adapter (lora.save_head: ttt update's
-    residual, latent_offset), the head's output scaled by `alpha`. A Multi-Task DiT takes a LoRA
-    adapter on its denoiser (ttt update on a DiT base).
-    With `explore` (inference.explore.Explorer's sigma, seed, noise and record), VITA plans from a seeded
-    offset of its latent, its flow optionally stochastic, every plan optionally recorded (plan S7).
     """
 
     def __init__(
@@ -385,8 +367,6 @@ class LeRobotPolicy:
         rtc=None,
         revision=None,
         overrides=None,
-        adapter=None,
-        alpha=1.0,
     ):
         import torch
         from lerobot.policies import get_policy_class, make_pre_post_processors
@@ -440,17 +420,6 @@ class LeRobotPolicy:
         self.z = None  # MultiTask DiT: the observation encoding of the last plan (its denoiser's conditioning)
         if cfg.type == 'multi_task_dit':
             record_encoding(self.policy.observation_encoder, self)
-        self.nudge = None  # inference.nudge.Nudge with a nudge adapter
-        if adapter:
-            from inference import lora
-
-            check_adapter(cfg.type, adapter)
-            if lora.meta(adapter).get('kind') == 'nudge':
-                from inference.nudge import Nudge
-
-                self.nudge = Nudge(adapter, self.policy, path, alpha)
-            else:
-                lora.load_policy(self.policy, adapter, alpha)
 
         if (path / 'policy_preprocessor.json').exists():
             overrides = {'device_processor': {'device': device}}
@@ -636,6 +605,4 @@ class LeRobotPolicy:
             from adapter.labels import relative_actions
 
             actions = relative_actions(actions[:, :3], Rotation.from_quat(actions[:, 3:7]), actions[:, 7], *tcp)
-        if self.nudge is not None:
-            actions = self.nudge(actions, observation.get('observation.state'))
         return actions

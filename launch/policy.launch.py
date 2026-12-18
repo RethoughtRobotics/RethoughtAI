@@ -1,16 +1,14 @@
 """A policy on the arm: the policy server and the runtime, which waits for `scripts/start`.
 
-  ros2 launch launch/policy.launch.py model:=models/act_CupToContainer/step-100000
-  ros2 launch launch/policy.launch.py model:=... episode:=recorder/data/CupToContainer/episode_004
-  ros2 launch launch/policy.launch.py model:=models/vita_X/step-30000 adapter:=adapters/t1 alpha:=0.5
-  ros2 launch launch/policy.launch.py model:=models/vita_X/step-30000 explore_sigma:=0.05 record:=p.npy
+  ros2 launch launch/policy.launch.py model:=models/multi_task_dit_task/step-050000
+  ros2 launch launch/policy.launch.py model:=... episode:=recorder/data/task/episode_004
   ros2 launch launch/policy.launch.py model:=... config:=configs/baxter_bimanual.yaml replay:=data/bags/<demo>
 
 With `episode` (a shadow rollout), the policy watches that episode's recorded cameras: the arm
 first moves to the episode's start pose, then the bag plays from its first step.
 With `replay` (a two-arm config), a kinesthetic recording is served in the network's place, as
 `model` would run (inference serve --replay).
-Bring the arm and teleop up first (BaxterSDK: scripts/run_sim_teleop.sh --left --policy).
+Bring the arm and teleop up first (BaxterSDK: ros2 launch baxter_bringup robot.launch.py mode:=policy).
 """
 
 from pathlib import Path
@@ -23,7 +21,7 @@ from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 
 
 def processes(context):
-    model, episode, config, device, revision, adapter, alpha, replay, serve, no_gripper = (
+    model, episode, config, device, revision, replay, serve, no_gripper = (
         LaunchConfiguration(n).perform(context)
         for n in (
             'model',
@@ -31,21 +29,12 @@ def processes(context):
             'config',
             'device',
             'revision',
-            'adapter',
-            'alpha',
             'replay',
             'serve',
             'no_gripper',
         )
     )
-    sigma, seed, noise, record = (
-        LaunchConfiguration(n).perform(context) for n in ('explore_sigma', 'explore_seed', 'flow_noise', 'record')
-    )
     rev = ['--revision', revision] if revision else []
-    lora = (['--adapter', adapter] if adapter else []) + (['--alpha', alpha] if alpha else [])
-    if sigma:  # seeded exploration (inference.explore)
-        lora += ['--explore-sigma', sigma, '--explore-seed', seed or '0']
-        lora += (['--flow-noise', noise] if noise else []) + (['--record', record] if record else [])
     shadow = ['--start-at', episode, '--player', '/rosbag2_player'] if episode else []
     recording = ['--replay', replay] if replay else []
     gripper = ['--no-gripper'] if no_gripper == 'true' else []
@@ -56,7 +45,6 @@ def processes(context):
             cmd=[
                 *('uv', 'run', 'inference', 'serve', config, '--model', model, '--device', device),
                 *rev,
-                *lora,
                 *recording,
                 *gripper,
             ],
@@ -121,18 +109,6 @@ def generate_launch_description():
         DeclareLaunchArgument('device', default_value='cuda'),
         DeclareLaunchArgument('serve', default_value='true', description='false: chunks come from scripts/server'),
         DeclareLaunchArgument('revision', default_value='', description='Hub branch/tag/commit of the model'),
-        DeclareLaunchArgument(
-            'adapter', default_value='', description='VITA adapter directory (inference.lora): LoRA or tuned weights'
-        ),
-        DeclareLaunchArgument(
-            'alpha', default_value='', description="the adapter's weight: 0 the base, 1 (default) adapted"
-        ),
-        DeclareLaunchArgument(
-            'explore_sigma', default_value='', description='VITA: plan from z0 + sigma eps (inference.explore)'
-        ),
-        DeclareLaunchArgument('explore_seed', default_value='0', description='with explore_sigma: the seed of eps'),
-        DeclareLaunchArgument('flow_noise', default_value='', description='with explore_sigma: noise per flow step'),
-        DeclareLaunchArgument('record', default_value='', description='with explore_sigma: file every plan goes to'),
         DeclareLaunchArgument('no_gripper', default_value='false', description='zero out the gripper action'),
         # the robot stack's middleware, unless the shell sets one
         SetEnvironmentVariable(

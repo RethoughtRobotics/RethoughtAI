@@ -104,17 +104,6 @@ def test_decay_branch_shapes_follow_the_paper():
     assert lrs['1-sqrt'] == [1 - 0.25**0.5, 1 - 0.5**0.5, 1 - 0.75**0.5, 0.0]
 
 
-def test_blend_ends_and_middle():
-    from training.interpolate import blend
-
-    base = {'w': torch.zeros(3), 'n': torch.tensor([1])}
-    tuned = {'w': torch.ones(3), 'n': torch.tensor([7])}
-    assert torch.equal(blend(base, tuned, 0.0)['w'], base['w'])
-    assert torch.equal(blend(base, tuned, 1.0)['w'], tuned['w'])
-    assert torch.allclose(blend(base, tuned, 0.25)['w'], torch.full((3,), 0.25))
-    assert blend(base, tuned, 0.5)['n'].item() == 7  # integer tensors are not blended
-
-
 def test_load_stable_checkpoint_restores_weights_optimizer_and_step(tmp_path):
     from safetensors.torch import save_model
 
