@@ -1133,6 +1133,7 @@ def live_rounds(
                     models=state['models'],
                     owed=quota.owed,
                     episodes=episodes,
+                    min_episodes=args.live_min_episodes,
                     loss=float(np.mean(losses)) if losses else None,
                     updated=time.time(),
                     lr=optimizer.param_groups[0]['lr'],
@@ -1316,6 +1317,10 @@ def live_rounds(
             logger.info(f'live: {d.name}, {len(human)} human frames of {frames}, {quota.owed} draws owed')
         if parts and (fresh or dl is None):
             dl = loader()
+        if len(episodes) < args.live_min_episodes:
+            status('waiting')
+            time.sleep(2)
+            continue
         if args.live_nonstop and parts and not quota.owed and state['since'] < args.save_freq:
             quota.revisit()  # a fresh model trains on, a pass over everything at a time, a model every --save_freq
         if not quota.owed and not state['since']:
@@ -1504,6 +1509,12 @@ def parse_args():
         default=None,
         help="--live_dir, fresh: continue a model the window switch saved (an earlier run's LIVE/saved/NAME), with "
         'its normalization given by --live_stats; the folder is copied, not moved',
+    )
+    p.add_argument(
+        '--live_min_episodes',
+        type=int,
+        default=1,
+        help='--live_dir: wait until at least this many episodes have arrived before training starts',
     )
     p.add_argument(
         '--live_nonstop',

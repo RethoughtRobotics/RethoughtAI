@@ -15,6 +15,7 @@ trainer_set:
   train.warmup_steps: 500
   train.save_freq: 500
   train.num_workers: 12
+  train.live_min_episodes: 10
   train.live_nonstop: true
   train.live_dir: $RUN_DIR/live
   train.no_ckpt_push: true

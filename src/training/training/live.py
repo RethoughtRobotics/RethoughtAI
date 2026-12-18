@@ -1299,8 +1299,14 @@ class App:
                 self.light('trainer', 'bad', f'stopped: no update for {age:.0f} s')
             else:
                 state = 'ok' if s['phase'] in ('training', 'waiting') else 'busy'
-                if s['phase'] == 'waiting' and not s['episodes']:
-                    self.light('trainer', 'ok', 'ready: waiting for demo 1 (it sets the normalization)')
+                min_eps = s.get('min_episodes', self.cfg.get('trainer_set', {}).get('train.live_min_episodes', 1))
+                if s['phase'] == 'waiting' and len(s['episodes']) < min_eps:
+                    if min_eps <= 1:
+                        self.light('trainer', 'ok', 'ready: waiting for demo 1 (it sets the normalization)')
+                    else:
+                        self.light(
+                            'trainer', 'ok', f'ready: waiting for {min_eps} episodes ({len(s["episodes"])} / {min_eps})'
+                        )
                 else:
                     self.light('trainer', state, f'{s["phase"]}, step {s["step"]}, {s["owed"]} draws owed')
 
