@@ -373,27 +373,17 @@ def build_optimizer(policy_type: str, policy: torch.nn.Module, steps: int):
         )
         scheduler = cfg.get_scheduler_preset().build(optimizer, num_training_steps=steps)
         return optimizer, scheduler
-    if policy_type == 'act':
-        optimizer = torch.optim.AdamW(
-            policy.parameters(),
-            lr=1e-5,
-            betas=(0.9, 0.95),
-            eps=1e-8,
-            weight_decay=1e-4,
-        )
-        return optimizer, None
-    else:
-        optimizer = torch.optim.AdamW(
-            policy.parameters(),
-            lr=1e-4,
-            betas=(0.9, 0.95),
-            eps=1e-8,
-            weight_decay=1e-10,
-        )
-        from torch.optim.lr_scheduler import CosineAnnealingLR
+    optimizer = torch.optim.AdamW(
+        policy.parameters(),
+        lr=1e-4,
+        betas=(0.9, 0.95),
+        eps=1e-8,
+        weight_decay=1e-10,
+    )
+    from torch.optim.lr_scheduler import CosineAnnealingLR
 
-        scheduler = CosineAnnealingLR(optimizer, T_max=steps, eta_min=2.5e-6)
-        return optimizer, scheduler
+    scheduler = CosineAnnealingLR(optimizer, T_max=steps, eta_min=2.5e-6)
+    return optimizer, scheduler
 
 
 def training_record(step: int, seconds: float, device: torch.device) -> dict:

@@ -163,41 +163,11 @@ def check(model, config, revision):
         click.echo(f'Warning: {warning}')
 
 
-def adapted(policy, adapter):
-    """What a loaded adapter changes, for the log: its trainable set (ttt update's) and, for LoRA, its
-    layer count per VITA module (flow_net, obs_encoder, action_decoder)."""
-    from collections import Counter
-
-    from inference import lora
-
-    meta = lora.meta(adapter)
-    trainable = meta.get('trainable', 'lora')
-    if meta.get('kind') == 'weights':
-        return f'{trainable}: tuned weights'
-    if meta.get('kind') == 'nudge':
-        kind = (meta.get('model') or {}).get('type', 'linear')
-        return f'{kind} nudge from {meta.get("corrections", {}).get("repo_id", "corrections")}'
-
-    if meta.get('kind') in lora.HEADS:
-        return f'{trainable}: {meta["kind"]} head, {meta["hidden"]} hidden'
-    sites = Counter(name.split('.')[1] for name in lora.adapters(policy.policy))
-    return f'{trainable}: ' + ', '.join(f'{n} LoRA layers on {site}' for site, n in sites.items())
-
-
 @main.command()
 @click.argument('config')
 @click.option('--model', required=True, help='LeRobot checkpoint: Hub repo (user/name) or local directory')
 @click.option('--device', default='cuda', show_default=True)
 @click.option('--revision', default=None, help='Hub branch, tag or commit of --model (e.g. step-005000)')
-@click.option(
-    '--adapter',
-    type=click.Path(exists=True, file_okay=False),
-    default=None,
-    help='Adapter (inference.lora): LoRA or nudge on the Multi-Task DiT',
-)
-@click.option(
-    '--alpha', type=float, default=None, help='With --adapter: its weight, 0 the base exactly, 1 the adapted (default)'
-)
 @click.option(
     '--replay',
     'episode',
@@ -211,8 +181,6 @@ def serve(
     model,
     device,
     revision,
-    adapter,
-    alpha,
     episode,
     no_gripper,
 ):
@@ -226,11 +194,8 @@ def serve(
     \b
     Examples:
       inference serve baxter.yaml --model <user>/<checkpoint_repo>
-      inference serve baxter.yaml --model models/<run>/step-30000 --adapter adapters/t1 --alpha 0.5
       inference serve baxter_bimanual.yaml --model models/<checkpoint> --replay data/bags/<demo>
     """
-    if alpha is not None and not adapter:
-        raise click.UsageError('--alpha needs --adapter')
     full = yaml.safe_load(resolve_config(config).read_text())
     cfg = full['inference']
     if episode and cfg.get('arm') != 'both':
@@ -241,7 +206,6 @@ def serve(
 
     settings = policy_settings(cfg, model_config(model, revision), trained_lead(model, revision))
     task = deploy_task(cfg.get('task'), trained_tasks(model, revision))
-    alpha = 1.0 if alpha is None else alpha
     if episode:
         from inference.policies import BimanualReplayPolicy, chunk_length
 
@@ -263,8 +227,6 @@ def serve(
                 settings.get('rtc'),
                 revision,
                 settings.get('overrides'),
-                adapter=adapter,
-                alpha=alpha,
             )
             built._zero_gripper = no_gripper
             return built
@@ -273,8 +235,7 @@ def serve(
     check_merge(settings['merge'], policy.chunk_size, settings.get('every', 1))
     click.echo(
         f'Serving {model} ({policy.type}, chunks of {policy.chunk_size})'
-        + (f' with adapter {adapter} ({adapted(policy, adapter)}) at alpha {alpha}' if adapter else '')
-        + f' on {device}: every '
+        f' on {device}: every '
         f'{settings.get("every", 1)} step(s){", RTC" if policy.rtc else ""}, task {task!r}, chunks on {cfg["chunk"]}'
     )
 
