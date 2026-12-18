@@ -1,22 +1,4 @@
-"""Corrections in a policy rollout, each cut into its own episode.
-
-A correction is a span in which a person drove the arm instead of the policy: a VR takeover
-(/teleop/{arm}/takeover true, BaxterSDK run_teleop.sh --takeover) or a cuff squeeze (the arm guided
-by hand in zero-g); or nudged it while the policy drove on (/teleop/{arm}/nudging, --takeover nudge). Each becomes episode_NNN, every topic of the rollout cut to exactly that span, in
-the session layout `adapt lerobot` exports (--labels goal for a takeover: the teleop's goals are the
-operator's; a cuff correction has none, --labels measured) and recap browses one episode at a time.
-With `whole`, a cuff rollout exports with --labels goal: labels.cuff_targets labels the squeezed steps.
-corrections.json lists each one: the rollout it came from, its kind, arm, start and end.
-
-With `whole`, an episode is instead a whole policy rollout (/policy/{arm}/engaged true to false) that
-holds at least one correction: the policy's own stretches around the corrections are kept, the frames
-a corrector learns to leave alone (export with adapt lerobot --intervention to mark which is which).
-Its row lists the corrections inside it, in s from the episode's start, and its outcome: the label
-given after it on /policy/{arm}/episode (inference.episodes, the VR stick): a discarded rollout is
-skipped, a saved one is 'success', one never labelled 'unlabelled'.
-With arm 'both' (the two-arm runtime, which releases while a cuff is squeezed), corrections come from
-either arm and a rollout runs from the stick's start to its stop on /policy/both/episode.
-"""
+"""Extract human correction spans or full rollouts from policy MCAP bags into session episodes."""
 
 import json
 from dataclasses import dataclass
@@ -30,7 +12,7 @@ from rosidl_runtime_py.utilities import get_message
 # kind: (topic, field that is true while the person drives)
 SOURCES = {
     'takeover': ('/teleop/{arm}/takeover', 'data'),
-    'nudge': ('/teleop/{arm}/nudging', 'data'),  # run_teleop.sh --takeover nudge: the policy drives on
+    'nudge': ('/teleop/{arm}/nudging', 'data'),
     'cuff': ('/robot/digital_io/{arm}_lower_cuff/state', 'state'),
 }
 # Published once (transient local), so an episode starting later would lack them: each episode gets

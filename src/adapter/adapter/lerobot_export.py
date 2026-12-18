@@ -1,22 +1,4 @@
-"""Teleop session -> LeRobot dataset, on the action definition of labels.py.
-
-Frames are labels.load_episode's steps (`fps`, first to last teleop goal); at each, the cameras,
-joints and gripper take their latest message at or before it, by recording time. Per frame:
-  observation.images.<key>  each configured camera, RGB
-  observation.state         TCP pose (base frame, pose6d: position and 6-D rotation), gripper (0 open .. 1 closed),
-                            the arm's 7 joint angles
-  action                    the goal the teleop servo chased, a pose6d pose (the TCP while
-                            the clutch was released), and the gripper trigger (0 open .. 1 closed);
-                            kinesthetic (labels="measured"): the measured TCP and gripper opening
-  correction.offset         (intervention, a bag of --takeover nudge) the nudge added to the policy's
-                            goal: translation (m) and rotation vector (rad), base frame
-  policy.plan, policy.planned  (plans) the policy's plan from this frame's observation as it ran,
-                            flattened (steps x [pose6d pose, trigger], absolute), and 1 where
-                            one was made (every few frames; labels.load_plans), else zeros and 0
-Several arms (kinesthetic, bimanual): both per arm, concatenated, names prefixed with the arm.
-Both poses are absolute: a policy's chunk observed at frame t is action[t + k] relative to the TCP
-in state[t] (pose6d.relative), which needs both frames, so it is formed at training time.
-"""
+"""Export recorded MCAP episodes to LeRobot v3 datasets (single-arm or bimanual, pose6d)."""
 
 import json
 import math

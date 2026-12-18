@@ -64,7 +64,7 @@ def adapt(config, sessions, output, hub_repo):
     type=click.Path(exists=True),
     help='Robot config: cameras from topics.images, arm and fps from inference',
 )
-@click.option('--repo-id', required=True, help='Hub dataset id, e.g. user/CupToContainer')
+@click.option('--repo-id', required=True, help='Hub dataset id, e.g. user/my_dataset')
 @click.option('--task', required=True, help='Language instruction stored with every frame')
 @click.option(
     '--output', default=None, type=click.Path(path_type=Path), help='Dataset folder (default: datasets/<session name>)'
@@ -231,7 +231,7 @@ def corrections(bags, out, arm, min_duration, whole):
 
 @main.command()
 @click.argument('dataset', type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option('--repo-id', required=True, help='Hub dataset id, e.g. user/CupToContainer')
+@click.option('--repo-id', required=True, help='Hub dataset id, e.g. user/my_dataset')
 @click.option('--private/--public', default=True, show_default=True, help='Visibility if the repo is new')
 @click.option('--collection', default=None, help='Collection slug to add the dataset to')
 def push(dataset, repo_id, private, collection):

@@ -1,15 +1,4 @@
-"""Warm-start tools for train.py.
-
-A warmup-stable-decay schedule with decay branches, PCGrad between the base data and the extra data, and
-the per-frame source tag PCGrad needs.
-
-Warmup-stable-decay (WSD): the learning rate ramps up, then stays constant; a short linear decay to zero
-branched off a stable checkpoint gives the model a run of that length would give (Hu et al., MiniCPM, 2024;
-Wen et al., arXiv 2410.05192). One run therefore yields every step budget it passes.
-
-PCGrad (Yu et al., NeurIPS 2020, arXiv 2001.06782): when the gradients of two losses conflict (negative dot
-product), each is projected onto the normal plane of the other before they are summed.
-"""
+"""WSD schedule, decay branches, and PCGrad helpers for continual policy training."""
 
 import math
 from pathlib import Path

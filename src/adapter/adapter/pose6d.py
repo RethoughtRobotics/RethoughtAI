@@ -1,18 +1,4 @@
-"""The pose representation of every dataset, model and plan: the one place it is defined.
-
-A rotation is its matrix's first two columns (6 numbers), mapped back by Gram-Schmidt. Unlike a quaternion it has
-no second value for the same rotation (q and -q), so a model never learns, nor blends between, two encodings of one
-pose: a quaternion policy turned past its demos flipped sign inside a plan, a 177 deg step in 40 ms.
-  Zhou, Barnes, Lu, Yang, Li, "On the Continuity of Rotation Representations in Neural Networks", CVPR 2019.
-
-Datasets store absolute poses. A model sees each action chunk relative to the pose it starts from, in that pose's
-own frame (the tool frame): T_t^-1 T_{t+k}, as UMI and its successors train.
-  Chi et al., "Universal Manipulation Interface", RSS 2024, relative trajectory actions.
-
-Rows, per arm in order: state [x y z, r1 (3), r2 (3), gripper?, 7 joints], action [x y z, r1, r2, gripper?],
-where r1, r2 are the first and second matrix columns. Several arms prefix each name with the arm (left.tcp.x).
-Datasets exported before this module store a quaternion [qx qy qz qw] in place of r1 r2 (`Layout.legacy`).
-"""
+"""6-D rotation and tool-frame relative action-chunk pose representation for datasets, training, and inference."""
 
 from dataclasses import dataclass
 

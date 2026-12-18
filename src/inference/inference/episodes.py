@@ -1,19 +1,4 @@
-"""Policy episodes from one VR thumbstick, labelled for the corrections pipeline.
-
-An episode is one engaged stretch of the runtime (/policy/{arm}/engaged true to false), however it
-was engaged. The stick drives it as scripts/start and scripts/stop do, a direction held for `hold` s
-firing once, in the recorder's layout (configs/baxter.yaml trigger.thumbstick):
-  north  start: request engage
-  south  stop: release the request
-  east   save the last stopped episode (a success)
-  west   discard it
-Corrections are counted from the runtime (a takeover or cuff squeeze) and, with `nudging`, from the
-teleop's nudges (run_teleop.sh --takeover nudge), during which the policy keeps driving.
-Each event goes out on `topic` as JSON ({"episode": N, "event": "start" | "stop" | "save" |
-"discard"}), so the bag carries it: adapt corrections --whole skips discarded rollouts and marks
-saved ones. The terminal and Baxter's head display (the recorder's session screens) show the state, and the
-display's bottom line shows the label of a recording running beside it (LABEL, from scripts/record_teleop.sh).
-"""
+"""VR thumbstick episode triggers and JSON event labeling for policy rollouts."""
 
 import json
 import time
@@ -22,9 +7,9 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 ACTIONS = ('start', 'stop', 'save', 'discard')
-CHECK = 0.05  # s between checks of the held direction and the runtime's state
-SHOWN = 1.0  # s a save or discard stays on the screen before it returns to idle, as the recorder's does
-LABEL = '/recorder/label'  # the running recording's label (baxter_sdk record_teleop.sh), latched; empty when it stops
+CHECK = 0.05  # s
+SHOWN = 1.0  # s
+LABEL = '/recorder/label'
 
 
 class Episodes:
@@ -107,8 +92,6 @@ class Episodes:
         if self.running and self.screen is not None and int(now - self.started) != self.shown:
             self.shown = int(now - self.started)
             self.screen.elapsed(self.shown)
-        # An episode runs while the runtime is engaged, or, for a runtime that releases while a cuff is
-        # squeezed (BimanualRuntime), while its run is requested: a correction then stays in the episode.
         engaged = getattr(self.runtime, 'episode_active', self.runtime.engaged)
         if engaged and not self.running:
             self._began(now)

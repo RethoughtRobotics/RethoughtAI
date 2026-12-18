@@ -1,14 +1,4 @@
-"""A served policy replaced while the server runs: no process restart, so no load the operator waits for.
-
-On a checkpoint path (std_msgs/String on cli.LOAD_TOPIC), a worker thread builds the new policy beside the one
-serving, on the same device, and the server takes it between two plans (`replace`); then the new name is
-announced (cli.MODEL_TOPIC). The serving policy is never touched while the new one loads.
-
-Only a checkpoint that plans the way the serving one does is taken (`compatible`): the same kind of model, the
-same observations and state, the same chunk. The runtime on the robot's machine, which knows the checkpoint's
-layout from its config, then needs nothing new. Any other is refused with a log line and the server keeps the
-policy it has.
-"""
+"""In-process policy checkpoint hot-swap over `cli.LOAD_TOPIC` with compatibility checking."""
 
 import gc
 import threading

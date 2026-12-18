@@ -1,31 +1,4 @@
-"""Action labels from a recorded teleop episode: one definition for training data and replay.
-
-An episode is resampled at `fps` over its active span, from the first to the last teleop goal
-(the B-button home move after the last goal is left out). Each step takes the latest message at
-or before it, by recording time (the robot's header clocks are not aligned with this PC's):
-  tcp      measured TCP (/teleop/{arm}/tcp): position, quaternion [x y z w], base frame
-  target   what the teleop servo chased: its goal (/teleop/{arm}/goal) while clutched, the TCP
-           while the clutch was released and the arm held still
-  trigger  gripper as the VR trigger value (0 open .. 1 closed), from the last gripper command
-  intervention  1 while a person drives the arm in a policy rollout (the teleop's VR takeover,
-           /teleop/{arm}/takeover, or a cuff squeeze) or nudges it (/teleop/{arm}/nudging), else 0
-  offset   the correction's TCP offset from the policy's plan, translation m and rotation vector rad,
-           base frame: a VR nudge's (/teleop/{arm}/correction_offset, run_teleop.sh --takeover nudge) or a
-           steered cuff's (/kinesthetic/{arm}/offset, --steer); zeros before the first; None
-           without either topic
-  plan     (load_plans) the plan the policy made from the step's observation, as it ran: the
-           policy server's chunk (/policy/{arm}/chunk), stamped with its observation's time
-
-Kinesthetic episodes (load_measured) have no goal: the target is the measured TCP.
-A cuff squeeze in a policy rollout has no goal either, and the policy's stream stops during it, so at
-those steps the target is the measured TCP CUFF_LEAD steps later (cuff_targets). After a steered squeeze
-the arm hands back while its offset decays, and the goal does not hold that offset, so at those steps the
-target is the goal plus the offset (handback_targets).
-
-The action chunk observed at step t is target[t + k] relative to tcp[t], k = 0..chunk_size-1:
-[dx dy dz] in base axes, [rx ry rz] the base-frame rotation vector with R_target = exp(r) R_tcp,
-and the trigger. Steps past the end repeat the last one (the arm holds).
-"""
+"""Resampled TCP, gripper, intervention, and policy plan labels extracted from MCAP episodes."""
 
 import json
 from dataclasses import dataclass

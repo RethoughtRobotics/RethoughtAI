@@ -1,19 +1,4 @@
-"""Merge LeRobot datasets into one, for any task and any arm layout.
-
-The merge is LeRobot's own aggregate_datasets, which this module wraps with two additions:
-
-1. The sources must agree before anything is written: the same fps and the same features (every key with its
-   dtype and shape). A dataset exported with grippers (30-D state) and one without (28-D) are refused.
-2. Where each source's episodes land in the merged dataset is recorded in meta/rethoughtai_merge.json, beside the
-   export's meta/rethoughtai_sources.json. Training reads these ranges to give the newest source its share of each
-   batch (train.py --corrections_share_episodes).
-
-Usage:
-    sources = [DatasetInfo.load(repo, root) for repo, root in ...]
-    merger = DatasetMerger(sources)  # raises MergeError when the sources disagree
-    merger.write('user/Merged', root)  # the merged dataset, with its episode ranges
-    DatasetMerger.read_ranges(root)  # the ranges, for training
-"""
+"""Merge compatible LeRobot datasets and record source episode ranges in `meta/rethoughtai_merge.json`."""
 
 import json
 from dataclasses import dataclass

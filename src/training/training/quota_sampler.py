@@ -1,14 +1,4 @@
-"""Batches for a trainer that keeps running while new data arrives.
-
-The continuous form of ReplaySampler's rule: every frame added is owed `passes` draws, and every batch holds
-round((1 - replay) * batch_size) owed draws and the rest replayed, drawn uniformly from every frame trained so far
-(added frames included). Owed draws are taken pass by pass, each pass shuffled; the last owed draws of a quota fill
-the rest of their batch with replay. An iteration ends when nothing is owed, so the trainer pauses rather than
-overfit the data it has; a later add() and a new iteration carry on. Use it as a DataLoader's batch_sampler.
-
-decay(n) queues n batches of the same mix whose new part is drawn from the frames added since the last decay
-(a decay branch continues the data mix it decays from), taken by the next iteration after the owed ones.
-"""
+"""Online batch sampler mixing newly arrived owed frames with uniform replay."""
 
 import collections
 

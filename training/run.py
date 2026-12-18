@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Launch a training run from a recipe (`training/offline.yaml`) on a remote or local GPU server.
-
-Usage:
-    training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke] [--on NAME] [--gpu N]
-    training/run.py finish RUN
-
-Each run commits its resolved metadata to `training/history/RUN/meta.json` and uses the
-prebuilt environment from `uv.lock` (`train` group) configured in `server.yaml`.
-"""
+"""Launch or finish a recipe-based training run (`training/run.py start|finish`)."""
 
 import argparse
 import hashlib

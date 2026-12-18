@@ -1,13 +1,4 @@
-"""
-Compute normalization stats (mean/std) of a dataset's state and actions, in the representation the
-policy trains on: TCP-relative (the one-arm CupToContainer layout) or raw (as stored).
-
-Stats are computed only over the training split (the episodes not held out for validation).
-Outputs a stats.json file compatible with lerobot's LeRobotDatasetMetadata.
-
-Usage:
-    python -m training.compute_stats --dataset_repo_id user/Demos --output_path stats_Demos.json
-"""
+"""Compute state/action normalization statistics over the training split."""
 
 import argparse
 import json

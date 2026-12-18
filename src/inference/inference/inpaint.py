@@ -1,16 +1,4 @@
-"""Chunks that continue the chunk being played: inpainting during a diffusion policy's denoising.
-
-  Black, Galliker, Levine, "Real-Time Execution of Action Chunking Flow Policies", 2025 (RTC): the
-  steps of a new chunk that the robot plays while it is computed are frozen to the current chunk, and
-  the rest of the overlap is pulled toward it with weights decaying to zero (their soft mask, eq. 5).
-  Lugmayr et al., "RePaint: Inpainting using Denoising Diffusion Probabilistic Models", CVPR 2022: a
-  known part of a sample is imposed at every denoising step by replacing it with the known values
-  noised to that step's level.
-
-RTC steers a flow policy with a gradient; the MultiTask DiT is a DDPM, for which replacement needs no
-gradient and no retraining. A fresh chunk generated from its own observation can disagree with the chunk
-it replaces over their overlap; keeping the already-decided steps lets the policy fill in what follows.
-"""
+"""DDPM action-chunk inpainting (RTC soft mask + RePaint replacement) for smooth chunk transitions."""
 
 import numpy as np
 

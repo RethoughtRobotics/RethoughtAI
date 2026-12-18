@@ -1,11 +1,4 @@
-"""Train on new data while replaying old data, with a fixed share of every batch and a set number of passes.
-
-Every batch of `batch_size` indices holds round((1 - replay) * batch_size) new indices and the rest old. The new
-indices run through `passes` shuffled passes, each new frame once per pass; the old ones are drawn uniformly at
-random, so every old frame is equally likely in every batch. One iteration of the sampler is the whole run:
-len(sampler) / batch_size is the number of optimizer steps the passes imply. Use it with a DataLoader whose
-batch_size equals the sampler's and drop_last=True, so each batch is exactly one of the sampler's.
-"""
+"""Batch sampler mixing shuffled passes of new frames with uniform replay of old frames."""
 
 import math
 

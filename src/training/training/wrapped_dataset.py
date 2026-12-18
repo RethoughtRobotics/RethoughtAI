@@ -1,18 +1,4 @@
-"""
-Dataset wrapper that gives the policy a dataset's state and actions in one of two representations.
-
-Wraps a LeRobotDataset and, with `actions="tcp_relative"` (the one-arm CupToContainer layout):
-  - transforms observation.state from 15-D to 17-D
-  - transforms action from (K, 8) absolute to (K, 7) TCP-relative
-  - optionally keeps only some of the 17 state dimensions (state ablations)
-With `actions="relative6d"` (adapter.pose6d, any arms): each pose's rotation as 6-D, each action chunk relative to the
-current pose in its own frame; the dataset's layout is read from its state names, quaternion datasets converted.
-With `actions="raw"` the state and actions pass through as the dataset stores them, whatever their size
-(a bimanual dataset's 28-D state and 14-D joint actions, say). Either way it:
-  - exposes a patched meta.features with the shapes the policy sees
-  - optionally drops cameras (e.g. train wrist-only)
-  - exposes patched meta.stats (passed in at construction)
-"""
+"""LeRobotDataset wrapper applying `relative6d`, `tcp_relative`, or `raw` state/action transforms."""
 
 import copy
 

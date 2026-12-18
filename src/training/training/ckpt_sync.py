@@ -1,16 +1,4 @@
-"""Every checkpoint a run saves, off the training machine as soon as it is written.
-
-Cluster scratch is purged and pods are deleted, so a checkpoint that lives only where it was trained is one
-step from lost. The ones that matter most are the constant-phase saves of a WSD run: a run is continued on
-new data from those, at the same learning rate, with optimizer state (Ibrahim et al. 2024, "Simple and
-Scalable Strategies to Continually Pre-train Large Language Models"); a cooled branch cannot stand in.
-
-CheckpointSync uploads each saved checkpoint directory, whole (weights, normalization stats, optimizer,
-scheduler, step), into one Hub repo at the same relative path it has under the run's output directory:
-checkpoints/STEP for the run itself, decayed/checkpoints/STEP for cooldown branches. Uploads run one at a
-time on a background thread, so training does not wait on the network, and each is retried before it is
-reported as failed.
-"""
+"""Background Hub uploader for saved training checkpoints."""
 
 from __future__ import annotations
 

@@ -1,15 +1,4 @@
-"""Training-time image augmentation, as ABC-DiT does it (Allshire et al. 2026, abc_minimal/preprocess.py
-augment_and_normalize), applied to whole batches on the GPU before the policy's normalization.
-
-Every camera: brightness x U(0.7, 1.3), contrast about the image mean x U(0.6, 1.4), saturation about the
-grey value x U(0.5, 1.5), clamped to [0, 1]. Cameras in `geometric` (ABC: its fixed scene camera) are also
-rotated by U(-5, 5) degrees and cropped to a random 95% window resized back, as one bilinear resample. Each
-sample gets its own draw per camera, shared across its observation steps, so the frames of one sample stay
-consistent with each other.
-
-It runs on the batch, not in the DataLoader workers: per-item augmentation on the CPU made it the training
-bottleneck (about 6x slower loading with 8 workers).
-"""
+"""GPU-batched photometric and geometric image augmentation (ABC-DiT recipe)."""
 
 from __future__ import annotations
 

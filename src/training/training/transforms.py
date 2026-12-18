@@ -1,23 +1,4 @@
-"""
-TCP-relative action transform and 17-D state encoding for CupToContainer.
-
-State layout in the dataset (15-D):
-  [0:3]   tcp.xyz        base-frame position
-  [3:7]   qx qy qz qw   base-frame TCP orientation (xyzw)
-  [7]     gripper        measured, 0=open, 1=closed
-  [8:15]  left_s0..w2   joint angles
-
-Action layout in the dataset (8-D, absolute):
-  [0:3]   goal.xyz       base-frame goal position
-  [3:7]   qx qy qz qw   base-frame goal orientation (xyzw)
-  [7]     trigger        gripper command, 0=open, 1=closed
-
-After transform:
-  State  (17-D): [tcp.xyz (3), R_tcp first two cols (6), gripper (1), joints (7)]
-  Action (7-D):  [dx dy dz (3), rotvec rx ry rz (3), trigger (1)]
-    where  dp = goal.xyz - tcp.xyz
-           r  s.t.  R_goal = exp(r) * R_tcp
-"""
+"""Legacy 17-D state and 7-D TCP-relative action transforms."""
 
 import numpy as np
 import torch

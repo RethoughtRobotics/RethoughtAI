@@ -1,15 +1,4 @@
-"""One policy server publishes plans at a time: a semaphore on a latched topic, the newest server holding it.
-
-A chunk carries no sender, so two servers on one chunk topic would interleave their plans on the robot. Each server
-process claims the robot when it starts by publishing `<start time> <host> <pid>` on CLAIM_TOPIC (latched, so a server
-started later still sees it), and publishes its chunks only while its claim is the newest it has seen: a new server
-takes the robot, the one before it falls silent (and says so).
-
-That relies on every server running this code. The runtime enforces it too, so no server can drive the robot unless it
-holds the newest claim: each chunk carries its server's claim (`stamp`), and the runtime plays only chunks stamped with
-the newest claim it has seen (`Owner`). A forgotten server running older code (one planned another task's model on
-the shared topic for two days) stamps nothing and is ignored.
-"""
+"""Single-writer ownership lease on `/policy/owner` so only the newest policy server drives the robot."""
 
 import os
 import socket
