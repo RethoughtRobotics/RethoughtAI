@@ -1,6 +1,6 @@
 """A policy's module tree: the layers to peel back, with what each one does in a real forward pass.
 
-The tree is `named_modules()`, so it is the same for every PyTorch policy (ACT, SmolVLA, VITA,
+The tree is `named_modules()`, so it works for any PyTorch policy (SmolVLA, Multi-Task DiT, etc.).
 GR00T). One traced forward pass adds, per module, how often it ran and the shapes it took and gave:
 a SmolVLA expert layer runs once per flow step, and a module that never runs (an unused LM head,
 or one whose weights are used directly) shows 0 calls.

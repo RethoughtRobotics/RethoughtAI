@@ -1,12 +1,7 @@
-"""Atomic two-arm execution using Runtime's merge and teleop mapping: poses, and the grippers for a checkpoint
-that plans them.
+"""Coordinated bimanual execution runtime using per-arm chunk merging and teleop plan streaming.
 
-Only the coordinator owns ROS callbacks and a timer. Arm runtimes never create services, subscriptions or timers,
-and create a gripper (trigger) publisher only with `grippers`: Runtime also writes the trigger on its own (open on
-stop and home), which must never reach the grippers of a pose-only run. A cuff correction is a release of the whole
-run, not Runtime's independent single-arm re-anchoring. While an arm's teleop steers (`steering`, BaxterSDK
-run_teleop.sh --steer or --stiffness: a squeeze moves or softens the playing plan, position control kept), its squeeze
-is no correction and the run goes on, as Runtime's `correcting` rule.
+Only the coordinator owns ROS 2 callbacks and the control timer. A cuff squeeze triggers a
+human intervention without stopping the session; on release, execution resumes cleanly.
 """
 
 import pathlib

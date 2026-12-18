@@ -371,7 +371,7 @@ def export(
     priority, until Ctrl+C, which joins those finished; the shards are kept for the next run.
     `intervention` adds each frame's intervention flag (goal labels: the policy rollouts of adapt
     corrections --whole, labels.Episode.intervention); `plans` the policy's plans as they ran
-    (labels.load_plans), for ttt correction-rows. `speed_to` (m/s, measured labels): each episode is
+    (labels.load_plans) when requested. `speed_to` (m/s, measured labels): each episode is
     played back sped up toward that median moving TCP speed, by at most `speed_max`
     (labels.load_measured); each episode's factor is in the summary."""
     import shutil

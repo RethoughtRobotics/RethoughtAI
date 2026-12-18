@@ -3,7 +3,7 @@
 Two methods, one output format:
 - attention (SmolVLA): how much the action expert's queries attend to each image token, per flow
   step, layer and head. What the model reads, not proof of what it uses.
-- occlusion (any policy, e.g. VITA): each cell of a grid over each camera is grayed out in turn and
+- occlusion (any policy): each cell of a grid over each camera is grayed out in turn and
   the action chunk re-predicted; the score is how far the chunk moves. Causal, but one inference
   per cell, so for fast policies.
 

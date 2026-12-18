@@ -122,7 +122,7 @@ def adapt(config, sessions, output, hub_repo):
 @click.option(
     '--plans',
     is_flag=True,
-    help="Add the policy's plans as they ran (/policy/{arm}/chunk), for ttt correction-rows; goal labels only",
+    help='Include policy plans (/policy/{arm}/chunk) in exported rows; goal labels only',
 )
 @click.option(
     '--watch',

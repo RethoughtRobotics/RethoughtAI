@@ -1,24 +1,12 @@
 #!/usr/bin/env python3
-"""Start a training run from a recipe (base.yaml, update.yaml) on the server, and keep its record.
+"""Launch a training run from a recipe (`training/offline.yaml`) on a remote or local GPU server.
 
+Usage:
     training/run.py start RECIPE RUN [--set key=value ...] [--time HH:MM:SS] [--smoke] [--on NAME] [--gpu N]
-    training/run.py finish RUN          copy the finished run's record from the server and commit it
+    training/run.py finish RUN
 
-One setup everywhere. The code is this repo's pushed commit (src/training, the trainer) with the
-rethought_lerobot commit its pyproject.toml pins (the policies the server loads), and the environment is this
-repo's uv.lock with its `train` group: `start` builds it
-once per lock on each server (envs/<lock hash>), and every job checks it is unchanged before training. So a
-model trains and serves on the same code and the same libraries, on Quest, the lab machine or a pod.
-
-`start` writes the job on the server and starts it with the server's submit command, then commits
-training/history/RUN/meta.json: the resolved recipe, the exact train.py command, the code, environment and
-data versions, the server and its job id. The job adds the result (end time, exit code, final loss, Hub repos)
-to its copy of meta.json and uploads that next to every model it pushes, so a model on the Hub carries its own
-record. `finish` brings that completed record back into git.
-
-The server is the `training` block of server.yaml (template server.example.yaml); a named block inside it
-overrides it for --on NAME (e.g. lab), and `smoke` for --smoke (20 steps, nothing pushed, no record).
-meta.json names no path, only the server's label.
+Each run commits its resolved metadata to `training/history/RUN/meta.json` and uses the
+prebuilt environment from `uv.lock` (`train` group) configured in `server.yaml`.
 """
 
 import argparse
