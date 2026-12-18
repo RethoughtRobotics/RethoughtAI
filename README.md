@@ -10,7 +10,7 @@ Record demonstrations, export LeRobot v3 datasets, train policies (offline or li
 
 </div>
 
-RethoughtAI records teleoperated and hand-guided demonstrations to MCAP, converts them to [LeRobot](https://github.com/huggingface/lerobot) v3 datasets, trains **Multi-Task DiT** and **SmolVLA** policies (offline or live continual correction with cuff interventions), and deploys them on Baxter with [BaxterSDK](https://github.com/RethoughtRobotics/BaxterSDK).
+RethoughtAI records teleoperated and hand-guided demonstrations to MCAP, converts them to [LeRobot](https://github.com/huggingface/lerobot) v3 datasets, trains **Multi-Task DiT** and **SmolVLA** policies with unified **relative 6D** actions (single-arm `left`/`right` or bimanual `both`), and deploys them on ROS 2 robots with [BaxterSDK](https://github.com/RethoughtRobotics/BaxterSDK) or [SawyerSDK](https://github.com/RethoughtRobotics/SawyerSDK).
 
 ## Install
 
@@ -80,6 +80,12 @@ scripts/start
 | [training/offline.yaml](training/offline.yaml) | Offline training recipe (from scratch or fine-tuning) |
 | [training/live.yaml](training/live.yaml) | Live continual-correction training defaults |
 | [server.example.yaml](server.example.yaml) | Remote GPU serving and training host template (`server.yaml` gitignored) |
+
+## Ecosystem
+
+- [BaxterSDK](https://github.com/RethoughtRobotics/BaxterSDK) and [baxter-zenoh](https://github.com/RethoughtRobotics/baxter-zenoh)
+- [SawyerSDK](https://github.com/RethoughtRobotics/SawyerSDK) and [sawyer_zenoh](https://github.com/RethoughtRobotics/sawyer_zenoh)
+- [ros2_inpaint](https://github.com/RethoughtRobotics/ros2_inpaint) for real-time operator/object removal on overhead camera streams
 
 ## License
 
