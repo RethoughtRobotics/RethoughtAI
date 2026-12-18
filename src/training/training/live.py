@@ -592,7 +592,29 @@ class App:
         tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
         tree.pack(fill='both', expand=True)
+        self._make_copyable(tree)
         return tree
+
+    def _make_copyable(self, tree):
+        def copy(items):
+            if not items:
+                return
+            text = '\n'.join('\t'.join(map(str, tree.item(i, 'values'))) for i in items)
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+
+        menu = tk.Menu(tree, tearoff=False)
+        menu.add_command(label='Copy row', command=lambda: copy(tree.selection()))
+        menu.add_command(label='Copy all', command=lambda: copy(tree.get_children()))
+
+        def popup(ev):
+            if row := tree.identify_row(ev.y):
+                if row not in tree.selection():
+                    tree.selection_set(row)
+            menu.tk_popup(ev.x_root, ev.y_root)
+
+        tree.bind('<Control-c>', lambda _: copy(tree.selection()))
+        tree.bind('<Button-3>', popup)
 
     @staticmethod
     def fill(tree, rows):
@@ -911,6 +933,7 @@ class App:
                 ),
             )
         tree.pack(fill='both', expand=True, padx=8, pady=8)
+        self._make_copyable(tree)
         buttons = ttk.Frame(win, padding=(8, 0, 8, 8))
         buttons.pack(fill='x')
 
