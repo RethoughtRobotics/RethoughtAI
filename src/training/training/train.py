@@ -1121,6 +1121,7 @@ def live_rounds(
     drop = getattr(policy_cfg, 'drop_n_last_frames', 0)
     fit = policy_cfg.image_resize_shape if getattr(policy_cfg, 'image_resize_pad', False) else None
     episodes, losses = [], []
+    min_episodes = max(1, args.live_min_episodes)
     state = dict(step=0, since=0, sps=0.0, models=len([d for d in (live / 'models').iterdir() if d.name.isdigit()]))
 
     def status(phase, **extra):
@@ -1133,7 +1134,7 @@ def live_rounds(
                     models=state['models'],
                     owed=quota.owed,
                     episodes=episodes,
-                    min_episodes=args.live_min_episodes,
+                    min_episodes=min_episodes,
                     loss=float(np.mean(losses)) if losses else None,
                     updated=time.time(),
                     lr=optimizer.param_groups[0]['lr'],
@@ -1315,9 +1316,16 @@ def live_rounds(
                 quota.add(human, args.passes)
             episodes.append(dict(name=d.name, frames=frames, human=len(human), at_step=state['step']))
             logger.info(f'live: {d.name}, {len(human)} human frames of {frames}, {quota.owed} draws owed')
+        if (live / 'min_episodes').exists():
+            try:
+                min_episodes = max(1, int((live / 'min_episodes').read_text().strip()))
+                logger.info(f'live: min_episodes set to {min_episodes}')
+            except ValueError:
+                pass
+            (live / 'min_episodes').unlink(missing_ok=True)
         if parts and (fresh or dl is None):
             dl = loader()
-        if len(episodes) < args.live_min_episodes:
+        if len(episodes) < min_episodes:
             status('waiting')
             time.sleep(2)
             continue

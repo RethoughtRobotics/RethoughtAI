@@ -424,6 +424,15 @@ class App:
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
         ttk.Button(bar, text='Start training', command=self.start_trainer).pack(side='left')
         ttk.Button(bar, text='Reset model', command=self.reset).pack(side='left', padx=(4, 0))
+        ttk.Label(bar, text='Min eps:').pack(side='left', padx=(8, 2))
+        default_min = int(cfg.get('trainer_set', {}).get('train.live_min_episodes', 10))
+        self.min_episodes = tk.IntVar(value=default_min)
+        spin = ttk.Spinbox(
+            bar, from_=1, to=100, width=3, textvariable=self.min_episodes, command=self._push_min_episodes
+        )
+        spin.pack(side='left')
+        spin.bind('<Return>', lambda _: self._push_min_episodes())
+        spin.bind('<FocusOut>', lambda _: self._push_min_episodes())
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
         ttk.Label(bar, text='Session:').pack(side='left')
         self.session = tk.StringVar(value=session)
@@ -667,12 +676,34 @@ class App:
         self.stop_policy()
         self.start_session_recorder(self.sender.session)
 
+    def _min_eps(self) -> int:
+        try:
+            return max(1, int(self.min_episodes.get()))
+        except (tk.TclError, ValueError):
+            return 10
+
+    def _push_min_episodes(self):
+        n = self._min_eps()
+        self.min_episodes.set(n)
+        tr = self.trainer
+        if tr.live:
+            threading.Thread(
+                target=lambda: ssh_run(
+                    tr.host,
+                    f'echo {n} > {tr.live}/min_episodes.tmp && mv {tr.live}/min_episodes.tmp {tr.live}/min_episodes',
+                    capture_output=True,
+                    timeout=15,
+                ),
+                daemon=True,
+            ).start()
+
     def start_trainer(self):
         if self.trainer.status and time.time() - self.trainer.status.get('updated', 0) < 60:
             if not messagebox.askyesno('Start training', f'Stop {self.trainer.run} and start a fresh trainer?'):
                 return
         run = f'live_{self.sender.session.lower()}_{datetime.now():%Y%m%d_%H%M}'
         values = {k: v if isinstance(v, str) else json.dumps(v) for k, v in self.cfg['trainer_set'].items()}
+        values['train.live_min_episodes'] = str(self._min_eps())
         sets = [x for key, value in values.items() for x in ('--set', f'{key}={value}')]
         command = [
             sys.executable,
@@ -1112,7 +1143,7 @@ class App:
             processes.append((tr.name, 'training', tr.starting or 'connecting', ''))
         else:
             age = time.time() - s['updated']
-            min_eps = s.get('min_episodes', self.cfg.get('trainer_set', {}).get('train.live_min_episodes', 1))
+            min_eps = s.get('min_episodes', self._min_eps())
             if age > STALE and s['phase'] != 'compiling':
                 tr_state = 'stalled'
             elif s['phase'] == 'waiting' and len(s['episodes']) < min_eps:
