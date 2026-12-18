@@ -1,13 +1,13 @@
 ---
 # Live continual-correction training defaults (scripts/live_train).
-root: /media/andnetdeboer/writable/sessions/live
+root: ./sessions/live
 serve_config: configs/baxter.yaml
-trainer_on: lab
-trainer_gpu: 1
+trainer_on: default
+trainer_gpu: 0
 trainer_recipe: training/offline.yaml
 trainer_set:
-  dataset: andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted
-  revision: aa92905e1bd650d96ae8f48dd4951140e52eeddb
+  dataset:
+  revision:
   train.decay_at: '[]'
   train.train_episodes: 1
   train.passes: 10
