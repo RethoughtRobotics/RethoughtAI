@@ -29,7 +29,7 @@ def replay(monkeypatch):
 
     monkeypatch.setattr(labels, 'load_measured', load_measured)  # imported where it is used
     clock = Clock()
-    return policies.BimanualReplayPolicy('bag', 25.0, 31, clock=clock), clock
+    return policies.ReplayPolicy('bag', ('left', 'right'), 25.0, 31, clock=clock), clock
 
 
 def observation(left, right):

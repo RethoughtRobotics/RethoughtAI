@@ -39,7 +39,7 @@ def processes(context):
     recording = ['--replay', replay] if replay else []
     gripper = ['--no-gripper'] if no_gripper == 'true' else []
     actions = [
-        # Respawned if it dies (e.g. it exits on a lost GPU context, bimanual_policy_node.device_lost):
+        # Respawned if it dies (e.g. it exits on a lost GPU context, policy_node.device_lost):
         # the runtime holds the arm and resumes on the new server's chunks.
         ExecuteProcess(
             cmd=[

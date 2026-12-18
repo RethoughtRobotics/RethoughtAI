@@ -14,8 +14,11 @@ from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Bool, Empty, String
 
 from adapter.lerobot_export import JOINTS
-from inference.bimanual_policy_node import ARMS, BLEND, STALE, BimanualPolicyNode
 from inference.claim import CLAIM, CLAIM_TOPIC
+from inference.policy_node import BLEND, STALE
+from inference.policy_node import PolicyNode as BimanualPolicyNode
+
+ARMS = ('left', 'right')
 
 CFG = {
     'fps': 25,
@@ -407,7 +410,7 @@ def test_publication_rechecks_inputs_and_observation_age(make):
 def test_release_between_message_build_and_publish_cannot_publish(make, monkeypatch):
     server, node, _ = make()
     generation = server.generation
-    import inference.bimanual_policy_node as module
+    import inference.policy_node as module
 
     real_transform = module.Transform
 
@@ -492,8 +495,8 @@ def test_invalid_cadence(make, every):
         make(every=every)
 
 
-def test_reject_single_arm_rtc_and_missing_feature_camera(make):
-    for attr, value in (('bimanual', False), ('rtc', object()), ('features', {'observation.images.missing': {}})):
+def test_reject_unknown_arm_and_missing_feature_camera(make):
+    for attr, value in (('arms', ('unknown',)), ('features', {'observation.images.missing': {}})):
         policy = FakePolicy()
         setattr(policy, attr, value)
         with pytest.raises(ValueError):
@@ -504,7 +507,7 @@ def test_worker_cadence_without_running_a_thread(make, monkeypatch):
     server, _, _ = make(every=3)
     waits = []
     monkeypatch.setattr(server._wake, 'wait', lambda delay: waits.append(delay))
-    monkeypatch.setattr('inference.bimanual_policy_node.time.monotonic', lambda: 100.0)
+    monkeypatch.setattr('inference.policy_node.time.monotonic', lambda: 100.0)
     calls = []
 
     def step():
@@ -519,7 +522,7 @@ def test_worker_cadence_without_running_a_thread(make, monkeypatch):
 
 
 def test_device_lost_recognises_dead_gpu_errors_only():
-    from inference.bimanual_policy_node import device_lost
+    from inference.policy_node import device_lost
 
     assert device_lost(RuntimeError('CUDA error: unspecified launch failure'))
     assert device_lost(RuntimeError('CUDA error: an illegal memory access was encountered'))

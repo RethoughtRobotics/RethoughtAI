@@ -212,22 +212,10 @@ inference:
     session: Policy rollout
   policies:
     smolvla:
-      every: 10
-      merge: {type: latest}
-      overrides: {num_steps: 10}
-      rtc: {execution_horizon: 25, max_guidance_weight: 10.0}
-    multi_task_dit:
-      every: 4
-      merge: {type: ensemble, coeff: -0.5, ramp: 4}
-    multi_task_dit_absolute:
-      every: 4
-      merge: {type: ensemble, coeff: -0.05}
-      overrides: {num_inference_steps: 10, n_action_steps: 31}
-    smolvla_bimanual:
       every: 16
       merge: {type: latest}
       overrides: {num_steps: 10}
-    multi_task_dit_bimanual:
+    multi_task_dit:
       every: 8
       merge: {type: latest}
       overrides: {num_inference_steps: 10, n_action_steps: 31}

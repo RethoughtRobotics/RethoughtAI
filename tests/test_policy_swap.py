@@ -8,9 +8,8 @@ from inference.swap import Swap, compatible
 def policy(**changed):
     base = dict(
         type='multi_task_dit',
-        bimanual=True,
+        arms=('left', 'right'),
         grippers=True,
-        absolute=True,
         poses='layout',
         chunk_size=32,
         n_obs_steps=1,

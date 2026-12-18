@@ -14,7 +14,7 @@ import gc
 import threading
 
 # What a checkpoint must share with the serving one to replace it: everything the server and runtime depend on.
-SAME = ('type', 'bimanual', 'grippers', 'absolute', 'poses', 'chunk_size', 'n_obs_steps', 'state_size', 'features')
+SAME = ('type', 'arms', 'grippers', 'poses', 'chunk_size', 'n_obs_steps', 'state_size', 'features')
 
 
 def compatible(old, new):
