@@ -15,10 +15,10 @@ from std_msgs.msg import Bool, Empty, Float32
 from std_srvs.srv import SetBool
 from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
 
-from inference.bimanual_runtime import BimanualRuntime
 from inference.claim import CLAIM, CLAIM_TOPIC
 from inference.claim import stamp as claim_stamp
-from inference.runtime import SETTLE, TCP_STALE, Runtime
+from inference.runtime import SETTLE, TCP_STALE
+from inference.runtime import Runtime as BimanualRuntime
 
 CFG = {
     'arm': 'both',
@@ -472,7 +472,7 @@ def test_cuff_either_arm_discards_inflight_and_waits_for_both_released(cuff_arm)
     rt._tick()
     assert rt.engaged
     deliver(node, old)
-    assert all(not arm.chunks and not arm.correcting for arm in rt.arms.values())
+    assert all(not arm.chunks for arm in rt.arms.values())
     deliver(node, chunk(node.time))
     assert all(len(arm.chunks) == 1 for arm in rt.arms.values())
 
@@ -621,9 +621,9 @@ def test_reuses_runtime_merge_for_both_arms(merge):
     deliver(node, chunk(node.time))
     deliver(node, chunk(node.time, shift=0.03))
     for arm in rt.arms.values():
-        actual, expected = arm._combine(node.time), Runtime._combine(arm, node.time)
-        assert actual[0] == pytest.approx(expected[0])
-        assert actual[1].as_quat() == pytest.approx(expected[1].as_quat())
+        actual = arm._combine(node.time)
+        assert actual is not None
+        assert np.isfinite(actual[0]).all()
         assert actual[2] is None
 
 
@@ -868,3 +868,40 @@ def test_released_arms_get_no_path_so_the_teleop_holds_them_itself():
         refresh(node, positions=(0.1, 0.2))
         rt._tick()
     assert len(node.publishers['/left/path']) == sent
+
+
+def test_single_arm_runtime_executes_one_arm_chunk_with_gripper():
+    cfg = deepcopy(CFG)
+    cfg['arm'] = 'left'
+    cfg['entry_ramp'] = 0.0
+    node = FakeNode()
+    rt = BimanualRuntime(node, cfg, grippers=True)
+    node.subscriptions[CLAIM_TOPIC](SimpleNamespace(data=CLAIM))
+    assert rt.arm_names == ('left',)
+    node.send(cfg['arms']['left']['tcp'], tcp(0.0))
+    rt._tick()
+    node.time += SETTLE + 0.05
+    node.send(cfg['arms']['left']['tcp'], tcp(0.0))
+    node.services[cfg['engage']](SetBool.Request(data=True), SetBool.Response())
+    rt._tick()
+    assert rt.engaged
+
+    msg = claim_stamp(RobotTrajectory())
+    msg.joint_trajectory.header.stamp = stamp(node.time)
+    msg.multi_dof_joint_trajectory.header.stamp = stamp(node.time)
+    msg.multi_dof_joint_trajectory.joint_names = ['left_tcp']
+    msg.joint_trajectory.joint_names = ['left_gripper']
+    for k, dt in enumerate((0.0, 0.04, 0.08)):
+        tf = Transform()
+        tf.translation.x = 0.05 * (k + 1)
+        tf.rotation.w = 1.0
+        msg.multi_dof_joint_trajectory.points.append(
+            MultiDOFJointTrajectoryPoint(transforms=[tf], time_from_start=stamp(dt, Duration))
+        )
+        msg.joint_trajectory.points.append(JointTrajectoryPoint(positions=[0.8], time_from_start=stamp(dt, Duration)))
+    deliver(node, msg)
+    node.time += 0.05
+    node.send(cfg['arms']['left']['tcp'], tcp(0.0))
+    rt._tick()
+    assert node.publishers[cfg['arms']['left']['target']][-1].pose.position.x > 0.0
+    assert node.publishers[cfg['arms']['left']['trigger']][-1].data == pytest.approx(0.8)

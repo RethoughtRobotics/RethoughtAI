@@ -1,11 +1,14 @@
-"""Single-arm policy execution runtime: streams merged action chunks to `baxter_teleop`."""
+"""Unified N-arm (single-arm or bimanual) ROS 2 policy execution runtime.
 
-import json
-from collections import deque
+Streams merged action chunks to `baxter_teleop` via per-arm pose/path/trigger publishers.
+A cuff squeeze pauses execution cleanly without ending the episode; release resumes on fresh chunks.
+"""
+
+import pathlib
 from dataclasses import dataclass, replace
 
 import numpy as np
-from baxter_core_msgs.msg import DigitalIOState, EndEffectorCommand
+from baxter_core_msgs.msg import DigitalIOState
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import RobotTrajectory
@@ -16,48 +19,36 @@ from sensor_msgs.msg import Joy
 from std_msgs.msg import Bool, Empty, Float32
 from std_srvs.srv import SetBool
 
-from adapter.labels import apply_actions
-from inference.claim import Owner
+from .claim import Owner
+from .stall_push import StallPush
 
-TCP_STALE = 0.2  # s, as the teleop's stale target
-APPROACH_SPEED = (0.05, np.radians(15.0))  # m/s, rad/s toward a policy's start pose
+TCP_STALE = 0.2  # s
+APPROACH_SPEED = (0.05, np.radians(15.0))  # m/s, rad/s toward a start pose
 START_TOLERANCE = (0.005, np.radians(2.0))  # m, rad
-# The teleop reads an unchanged pose as a released clutch. A human holding still while clutched never
-# repeats one (tracker noise), so an engaged target that would repeat alternates by this much (m).
-ENGAGED_JITTER = 1e-6
-# Engage only once the target and a fresh TCP have held this long, longer than the teleop's
-# release_after (0.2 s), so the teleop has re-referenced at the current TCP.
+ENGAGED_JITTER = 1e-6  # m: prevents teleop from treating an unchanged engaged pose as a released clutch
 SETTLE = 0.3  # s
 MERGES = ('ensemble', 'latest', 'ramp')
 ENTRY_RAMP = 1.0  # s
-RESUME_RAMP = 0.3  # s, after a cuff correction: the chunk is already re-anchored on the arm
+RESUME_RAMP = 0.3  # s
 
 
 def continuous(q):
-    """Quaternions with consecutive ones in the same hemisphere, for interpolation."""
+    """Ensure consecutive quaternions lie in the same hemisphere for interpolation."""
     q = np.array(q, dtype=float)
     flips = np.cumsum(np.r_[0, np.einsum('ij,ij->i', q[1:], q[:-1]) < 0]) % 2 == 1
     q[flips] *= -1
     return q
 
 
-def correcting(by_hand):
-    """Whether a person has the arm, from the sources in `by_hand`: the cuff counts unless it steers."""
-    sources = dict(by_hand)
-    if sources.pop('steering', False):
-        sources.pop('cuff', None)
-    return any(sources.values())
-
-
 @dataclass
 class Chunk:
-    """TCP targets and triggers at times t (s, ROS clock)."""
+    """TCP targets and optional gripper triggers at times `t` (s, ROS clock)."""
 
     t: np.ndarray
     positions: np.ndarray
     rotations: Rotation
     triggers: np.ndarray | None
-    arrival: float  # executed from here on
+    arrival: float
 
     def __post_init__(self):
         self.quats = continuous(self.rotations.as_quat())
@@ -67,7 +58,7 @@ class Chunk:
         return self.t[-1]
 
     def sample(self, t):
-        """(position, quaternion, trigger) at t. nlerp: steps are close, and slerp is too slow here."""
+        """Return `(position, quaternion, trigger)` at time `t` using linear/nlerp interpolation."""
         i = int(np.clip(np.searchsorted(self.t, t, side='right') - 1, 0, len(self.t) - 2))
         a = float(np.clip((t - self.t[i]) / (self.t[i + 1] - self.t[i]), 0.0, 1.0))
         q = (1 - a) * self.quats[i] + a * self.quats[i + 1]
@@ -75,13 +66,12 @@ class Chunk:
         return (1 - a) * self.positions[i] + a * self.positions[i + 1], q / np.linalg.norm(q), trigger
 
     def at(self, t):
-        """(position, Rotation, trigger) at time t."""
+        """Return `(position, Rotation, trigger)` at time `t`."""
         p, q, trigger = self.sample(t)
         return p, Rotation.from_quat(q), trigger
 
     def reanchored(self, p_from, R_from, p_to, R_to, arrival=None):
-        """The same plan relative to the TCP, moved from anchor (p_from, R_from) to (p_to, R_to):
-        targets keep their offset in base axes and their rotation relative to the anchor."""
+        """Shift a chunk's anchor from `(p_from, R_from)` to `(p_to, R_to)`."""
         return replace(
             self,
             positions=p_to + (self.positions - p_from),
@@ -91,14 +81,14 @@ class Chunk:
 
 
 def blend(x, y, w):
-    """(position, Rotation, trigger) w of the way from x to y."""
+    """Interpolate `(position, Rotation, trigger)` fraction `w` of the way from `x` to `y`."""
     R = x[1] * Rotation.from_rotvec(w * (x[1].inv() * y[1]).as_rotvec())
     trigger = y[2] if x[2] is None else x[2] if y[2] is None else (1 - w) * x[2] + w * y[2]
     return (1 - w) * x[0] + w * y[0], R, trigger
 
 
 def check_merge(merge, chunk_size, every=1, fps=25.0):
-    """Reject merge settings that leave gaps or jumps; return a warning, if any."""
+    """Validate chunk merge settings; return a warning string if risky, else None."""
     kind = merge.get('type', 'ensemble')
     if kind not in MERGES:
         raise ValueError(f'merge type {kind!r}: one of {", ".join(MERGES)}')
@@ -111,8 +101,6 @@ def check_merge(merge, chunk_size, every=1, fps=25.0):
     lead = float(merge.get('lead') or 0.0)
     if lead < 0 or float(merge.get('gripper_lead') or 0.0) < 0:
         raise ValueError(f'lead ({lead}) and gripper_lead must be >= 0')
-    # A chunk reaches the runtime ~0.2 s after its observation and is newest for `every` steps: past
-    # that, the pose `lead` ahead is beyond it, and the arm holds its last pose until the next.
     if lead and (lead + 0.2) * fps + every > chunk_size:
         return (
             f'lead {lead} s + ~0.2 s latency + every {every} steps exceeds a chunk ({chunk_size} steps): '
@@ -134,225 +122,67 @@ def check_merge(merge, chunk_size, every=1, fps=25.0):
     return None
 
 
-class Runtime:
-    def __init__(self, node, cfg, policy=None, merge=None, start=None, on_start=None):
-        """Chunks from `policy` (e.g. a replay) or, without one, from cfg["chunk"]."""
-        self.node, self.policy = node, policy
+class _ArmChannel:
+    """Per-arm chunk merger, interpolator, and target/path/trigger publisher."""
+
+    def __init__(self, owner, arm_cfg, cfg, merge, start=None, grippers=False):
+        self.owner = owner
+        self.node = owner.node
         self.fps = float(cfg['fps'])
         self.dt = 1.0 / self.fps
-        self.chunk_size = int(cfg['chunk_size'])
-        self.n_action_steps = int(cfg.get('n_action_steps') or self.chunk_size)
         self.merge = merge or {
             'type': 'ensemble' if cfg.get('temporal_ensemble_coeff') is not None else 'latest',
             'coeff': cfg.get('temporal_ensemble_coeff'),
         }
         self.horizon = int(self.merge['horizon']) if self.merge.get('horizon') else None
-        deadman = cfg['deadman']
-        self.deadman_id, self.deadman_button = deadman['frame_id'], int(deadman['button'])
-        self.held = False
-        self.requested = False  # engage service
-        self.alive = -np.inf if deadman.get('alive') else np.inf  # last pose of the deadman's controller
-        self.tcp = None  # (position, quaternion, receive time)
-        self.frozen = None  # (position, quaternion) target published while released
-        self.settled = -np.inf  # since when the teleop can have re-referenced (release, B, TCP back)
-        self.fresh = False  # TCP fresh last tick
-        self.ref = None  # (TCP p, TCP Rotation, target p, target Rotation) at engage: goal -> target
-        self.trigger = None
-        self.gripper_closed = False  # gripper_latch state
-        self.engaged = False
-        self.done = False
-        self.step = 0
-        self.chunks = []  # Chunk, oldest first
-        self.accept_after = np.inf  # older chunks predate this run
-        self.segment = None  # (start time, (p, R, trigger) at this step, (p, R) at the next)
-        self.hold = None  # (p, R) when no chunk covers a step
-        self.entry = None  # (time, (p, R, trigger)) chunks resumed from a hold
         self.entry_ramp = float(cfg.get('entry_ramp', ENTRY_RAMP))
-        self.resume_ramp = float(cfg.get('resume_ramp', RESUME_RAMP))
-        self.squeezed = False  # correcting by hand now: the cuff squeezed or the VR takeover
-        self.correcting = False  # a correction under way, as the ticks see it
-        self.history = deque(maxlen=500)  # (time, p, R) of the TCP, to re-anchor chunks observed earlier
-        self.start = start if start is not None else getattr(policy, 'start', None)  # pose to reach before step 0
-        self.on_start = on_start
-        self.approach = None  # (time, position, Rotation) the approach target was last at
-        self.published = None  # last (position, quaternion) sent
-        self.jitter = ENGAGED_JITTER
-
-        node.create_subscription(PoseStamped, cfg['tcp'], self._on_tcp, 10)
-        node.create_subscription(Joy, deadman['topic'], self._on_joy, 10)
-        if deadman.get('alive'):
-            node.create_subscription(PoseStamped, deadman['alive'], lambda m: setattr(self, 'alive', self._now()), 10)
-        if policy is None:
-            node.create_subscription(RobotTrajectory, cfg['chunk'], self._on_chunk, 10)
-            self.source = Owner(node)  # one source of chunks: the newest policy server (claim.py)
-        node.create_service(SetBool, cfg['engage'], self._on_engage)
-        if cfg.get('home'):
-            node.create_subscription(Empty, cfg['home'], self._on_home, 10)
-        self.by_hand = {}  # source: correcting by hand now (the cuff squeezed, the teleop's VR takeover)
-        if cfg.get('cuff'):
-            node.create_subscription(DigitalIOState, cfg['cuff'], lambda m: self._by_hand('cuff', m.state), 10)
-        if cfg.get('takeover'):
-            node.create_subscription(Bool, cfg['takeover'], lambda m: self._by_hand('takeover', m.data), 10)
-        if cfg.get('steering'):
-            node.create_subscription(Bool, cfg['steering'], lambda m: self._by_hand('steering', m.data), 10)
-        self.hand_trigger = None  # the gripper as the operator last commanded it, 0 open .. 1 closed
-        if cfg.get('gripper_command'):
-            node.create_subscription(EndEffectorCommand, cfg['gripper_command'], self._on_gripper_command, 10)
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.engaged_pub = node.create_publisher(Bool, cfg['engaged'], latched) if cfg.get('engaged') else None
-        self.target_pub = node.create_publisher(PoseStamped, cfg['target'], 10)
-        self.path_pub = node.create_publisher(Path, cfg['path'], 10) if cfg.get('path') else None
         self.path_steps = int(cfg.get('path_steps', 16))
-        self.trigger_pub = node.create_publisher(Float32, cfg['trigger'], 10)
-        node.create_timer(1.0 / float(cfg['publish_rate']), self._tick)
-        self._announce()
-        self.episodes = None  # episodes.Episodes: the stick starts, stops and labels runs
-        if cfg.get('episodes'):
-            from recorder.screen import SessionScreen
+        self.tcp = None  # (position, quaternion, receive time)
+        self.frozen = None  # (position, quaternion) target held while released
+        self.settled = -np.inf
+        self.ref = None  # (TCP p, TCP R, target p, target R) at engage
+        self.trigger = None
+        self.gripper_closed = False
+        self.engaged = False
+        self.step = 0
+        self.chunks = []
+        self.accept_after = np.inf
+        self.segment = None
+        self.hold = None
+        self.last_goal = None
+        self.entry = None
+        self.start = start
+        self.approach = None
+        self.published = None
+        self.jitter = ENGAGED_JITTER
+        self.hand, self.hand_held, self.hand_released = None, False, -np.inf
 
-            from .episodes import Episodes
-
-            screen = SessionScreen(node, cfg['episodes'].get('session')) if cfg['episodes'].get('screen') else None
-            self.episodes = Episodes(self, cfg['episodes'], screen)
-
-    def _by_hand(self, source, on):
-        self.by_hand[source] = bool(on)
-        self.squeezed = correcting(self.by_hand)
-
-    def _on_gripper_command(self, msg):
-        """A gripper position command (0 closed .. 100 open %), whoever sent it, as a trigger."""
-        try:
-            position = json.loads(msg.args or '{}').get('position')
-        except json.JSONDecodeError:
-            return
-        if position is not None:
-            self.hand_trigger = float(np.clip(1.0 - float(position) / 100.0, 0.0, 1.0))
-
-    def _now(self):
-        return self.node.get_clock().now().nanoseconds * 1e-9
+        self.target_pub = self.node.create_publisher(PoseStamped, arm_cfg['target'], 10)
+        self.path_pub = self.node.create_publisher(Path, arm_cfg['path'], 10) if arm_cfg.get('path') else None
+        self.trigger_pub = (
+            self.node.create_publisher(Float32, arm_cfg['trigger'], 10) if grippers and arm_cfg.get('trigger') else None
+        )
 
     def _on_tcp(self, msg):
         p, o = msg.pose.position, msg.pose.orientation
-        self.tcp = (np.array([p.x, p.y, p.z]), np.array([o.x, o.y, o.z, o.w]), self._now())
-        self.history.append((self.tcp[2], self.tcp[0], Rotation.from_quat(self.tcp[1])))
+        self.tcp = (np.array([p.x, p.y, p.z]), np.array([o.x, o.y, o.z, o.w]), self.owner._now())
 
-    def _on_joy(self, msg):
-        if msg.header.frame_id == self.deadman_id and len(msg.buttons) > self.deadman_button:
-            self.held = bool(msg.buttons[self.deadman_button])
-
-    def _on_engage(self, request, response):
-        self.requested = bool(request.data)
-        response.success, response.message = True, 'engage requested' if self.requested else 'released'
-        return response
-
-    def _on_home(self, msg):
-        """B: the teleop homes the arm. Release and stop, as scripts/stop does: the policy server
-        resets, and engaging again (scripts/start, the stick, the clutch) starts from fresh chunks."""
-        self.requested = False
-        self.chunks, self.segment, self.entry, self.approach = [], None, None, None
-        self.trigger = 0.0  # open: the teleop opens it to home, and follows this trigger after
-        self.gripper_closed = False
-        self.trigger_pub.publish(Float32(data=self.trigger))
-        self.settled = self._now()  # re-engage only after homing
+    def _released(self, tcp_fresh):
         if self.engaged:
-            self._released(self.tcp is not None)
-        if self.settled - getattr(self, '_home_logged', -np.inf) > 1.0:  # B repeats while held
-            self._home_logged = self.settled
-            self._log('B: stopped, gripper open; engage again to start fresh')
-
-    def _on_chunk(self, msg):
-        if not self.source.accepts(msg):
-            return
-        t0 = msg.joint_trajectory.header.stamp
-        t0 = t0.sec + t0.nanosec * 1e-9
-        points = msg.multi_dof_joint_trajectory.points
-        if not self.engaged or self.start is not None or t0 < self.accept_after or len(points) < 2:
-            return
-        t = t0 + np.array([p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in points])
-        tf = [p.transforms[0] for p in points]
-        positions = np.array([[x.translation.x, x.translation.y, x.translation.z] for x in tf])
-        rotations = Rotation.from_quat([[x.rotation.x, x.rotation.y, x.rotation.z, x.rotation.w] for x in tf])
-        joints = msg.joint_trajectory.points
-        triggers = np.array([p.positions[0] for p in joints]) if len(joints) == len(points) else None
-        n = self.horizon or len(t)
-        chunk = Chunk(t[:n], positions[:n], rotations[:n], None if triggers is None else triggers[:n], self._now())
-        self.chunks = [chunk] if self.correcting else [*self.chunks, chunk]  # correcting: the newest only
-
-    def _log(self, text):
-        self.node.get_logger().info(text)
-
-    def _tick(self):
-        now = self._now()
-        tcp_fresh = self.tcp is not None and now - self.tcp[2] < TCP_STALE
-        deadman = self.held and now - self.alive < TCP_STALE
-        if tcp_fresh and not self.fresh:  # teleop back (started, or done homing)
-            self.settled = max(self.settled, now)
-        self.fresh = tcp_fresh
-        engage = (deadman or self.requested) and tcp_fresh and not self.done
-        if engage and not self.engaged and (self.frozen is None or now - self.settled < SETTLE):
-            engage = False
-        if not engage:
-            self._released(tcp_fresh)
-            return
-        if not self.engaged:
-            self._log(f'Engaged at step {self.step}')
-            self.engaged, self.chunks, self.segment, self.approach = True, [], None, None
-            self._announce()
-            p, R = self.tcp[0], Rotation.from_quat(self.tcp[1])
-            self.ref = (p, R, self.frozen[0], Rotation.from_quat(self.frozen[1]))
-            self.hold, self.accept_after = (p, R), now
-        if self.start is not None:
-            self._approach(now)
-            return
-        if self.squeezed or self.correcting:
-            if self._correction(now):
-                return
-        if self.segment is None or now - self.segment[0] >= self.dt:
-            if not self._policy_step(now):
-                return
-        start, (p0, R0, trigger), (p1, R1) = self.segment
-        a = min((now - start) * self.fps, 1.0)
-        rotation = Slerp([0.0, 1.0], Rotation.concatenate([R0, R1]))(a)
-        self._publish(p0 + a * (p1 - p0), rotation.as_quat(), trigger, engaged=True)
-
-    def _correction(self, now):
-        """A correction by hand (cuff squeeze or VR takeover): follow the arm; when it ends, resume from
-        the freshest chunk re-anchored on the corrected pose. True while the correction holds the tick."""
-        p, q, _ = self.tcp
-        R = Rotation.from_quat(q)
-        if self.squeezed:
-            if not self.correcting:
-                self._log(f'Correcting by hand ({", ".join(k for k, v in self.by_hand.items() if v)})')
-                self.correcting, self.chunks = True, self.chunks[-1:]
-            self.segment, self.entry, self.hold = None, None, (p, R)
-            # The goal stays on the arm, and the trigger on the operator's gripper: when the correction
-            # ends, the resumed chunk crossfades in from that, not from the trigger before it
-            self._publish(p, q, self.hand_trigger, engaged=True)
-            return True
-        self.correcting, self.accept_after = False, now  # in-flight chunks were anchored mid-correction
-        if self.chunks:
-            t_obs, p_obs, R_obs = self._tcp_at(self.chunks[-1].t[0])
-            self.chunks = [self.chunks[-1].reanchored(p_obs, R_obs, p, R, arrival=now)]
-        self.entry = (now, (p, R, self.trigger), self.resume_ramp)
-        self._log(f'Correction ended: resuming{"" if self.chunks else " (waiting for a chunk)"}')
-        return False
-
-    def _tcp_at(self, t):
-        """(time, p, R) of the TCP at or before t (the oldest kept, if older)."""
-        best = self.history[0]
-        for h in self.history:
-            if h[0] > t:
-                break
-            best = h
-        return best
+            self.engaged, self.frozen, self.settled = False, self.published, self.owner._now()
+        if self.frozen is None and tcp_fresh:
+            self.frozen, self.settled = (self.tcp[0], self.tcp[1]), self.owner._now()
+        if self.frozen is not None:
+            self._publish(*self.frozen, self.trigger)
 
     def _approach(self, now):
-        """Move the target from the TCP toward the start pose; clear `start` once the TCP is there."""
         p_goal, R_goal = self.start[0], Rotation.from_quat(self.start[1])
         p_tcp, q_tcp, _ = self.tcp
         if self.approach is None:
             self.approach = (now, p_tcp, Rotation.from_quat(q_tcp))
-            self._log(f'Moving to the start pose, {1000 * np.linalg.norm(p_goal - p_tcp):.0f} mm away')
+            self.node.get_logger().info(
+                f'Moving to the start pose, {1000 * np.linalg.norm(p_goal - p_tcp):.0f} mm away'
+            )
         t, p, R = self.approach
         dt = now - t
         step = p_goal - p
@@ -365,11 +195,10 @@ class Runtime:
             gq = R.as_quat()
             path = Path()
             path.header.frame_id = 'base'
-            dt_step = 1.0 / self.fps
             for k in range(self.path_steps):
                 wp = PoseStamped()
                 wp.header.frame_id = 'base'
-                due = now + k * dt_step
+                due = now + k * self.dt
                 wp.header.stamp = Time(sec=int(due), nanosec=int(round((due % 1.0) * 1e9)) % 1_000_000_000)
                 wp.pose.position.x, wp.pose.position.y, wp.pose.position.z = (float(x) for x in p)
                 wp.pose.orientation.x, wp.pose.orientation.y, wp.pose.orientation.z, wp.pose.orientation.w = (
@@ -381,41 +210,13 @@ class Runtime:
             np.linalg.norm(p_tcp - p_goal) < START_TOLERANCE[0]
             and (Rotation.from_quat(q_tcp).inv() * R_goal).magnitude() < START_TOLERANCE[1]
         ):
-            self._log('At the start pose: running the policy')
+            self.node.get_logger().info('At the start pose: running the policy')
             self.start, self.hold, self.accept_after = None, (p, R), now
-            if self.on_start is not None:
-                self.on_start()
-
-    def _released(self, tcp_fresh):
-        """Hold: keep publishing the last target unchanged (at first, the TCP)."""
-        if self.engaged:
-            self._log(
-                f'Released at step {self.step}' + (': episode finished, B sends the arm home' if self.done else '')
-            )
-            self.engaged, self.frozen, self.settled = False, self.published, self._now()
-            self._announce()
-        if self.frozen is None and tcp_fresh:
-            self.frozen, self.settled = (self.tcp[0], self.tcp[1]), self._now()
-        if self.frozen is not None:
-            self._publish(*self.frozen, self.trigger)
-            # No path while released: the plan input goes stale and the teleop holds the arm in Baxter's own
-            # position mode. A held path at the measured TCP fed the arm's sag back into its command, and it crept.
 
     def _policy_step(self, now):
-        t = now if self.segment is None else self.segment[0] + self.dt  # this step's time
-        if self.policy is not None:
-            if hasattr(self.policy, '__len__') and self.step >= len(self.policy):
-                self.done = True
-                self._released(True)
-                return False
-            if (
-                not self.chunks
-                or self.merge['type'] == 'ensemble'
-                or t - self.chunks[-1].t[0] >= (self.n_action_steps - 0.5) * self.dt
-            ):
-                self._call_policy(t)
+        t = now if self.segment is None else self.segment[0] + self.dt
         self.chunks = [c for c in self.chunks if c.end >= t]
-        if self.merge['type'] != 'ensemble':  # drop superseded chunks
+        if self.merge['type'] != 'ensemble':
             settle = 0.0 if self.merge['type'] == 'latest' else (int(self.merge['ramp']) + 1) * self.dt
             done = [i for i, c in enumerate(self.chunks) if c.arrival + settle <= t]
             self.chunks = self.chunks[done[-1] :] if done else self.chunks
@@ -432,10 +233,8 @@ class Runtime:
         if self.path_pub is not None:
             self._publish_path(t, current, following)
         self.step += 1
-        return True
 
     def _publish_path(self, t, current, following):
-        """The plan from t as a timed path: the goals due at t, a step later, and on to path_steps."""
         goals = [(t, current[:2]), (t + self.dt, following[:2])]
         for k in range(2, self.path_steps):
             merged = self._combine(t + k * self.dt)
@@ -458,28 +257,20 @@ class Runtime:
         self.path_pub.publish(path)
 
     def _entered(self, t, merged):
-        """`merged`, crossfaded in from the hold."""
         start, hold, ramp = self.entry
         w = (t - start) / ramp if ramp > 0 else 1.0
         return merged if w >= 1.0 else blend(hold, merged, max(w, 0.0))
 
-    def _call_policy(self, t):
-        p_obs, q_obs, _ = self.tcp
-        actions = self.policy({'step': self.step, 'tcp_position': p_obs, 'tcp_orientation': q_obs})
-        positions, rotations = apply_actions(actions, p_obs, q_obs)
-        n = self.horizon or len(actions)
-        self.chunks.append(Chunk(t + self.dt * np.arange(n), positions[:n], rotations[:n], actions[:n, 6], t))
-
     def _combine(self, t):
-        """(position, Rotation, trigger) at t from the chunks covering it, or None. With a `lead`, the
-        pose is the one planned `lead` later, the trigger the one planned for t."""
+        if not self.owner._covered(t):
+            return None
         covering = [c for c in self.chunks if c.t[0] <= t <= c.end and c.arrival <= t + 1e-9]
         if not covering:
             return None
         lead = float(self.merge.get('lead') or 0.0)
         gripper_lead = float(self.merge.get('gripper_lead') or 0.0)
 
-        def sample(c):  # (position, quaternion, trigger)
+        def sample(c):
             if not lead and not gripper_lead:
                 return c.sample(t)
             p, q, _ = c.sample(min(t + lead, c.end))
@@ -508,19 +299,27 @@ class Runtime:
         samples = [at(c) for c in covering]
         ramp = int(self.merge['ramp'])
         merged = samples[0]
-        for older, chunk, sample in zip(covering, covering[1:], samples[1:]):
-            overlap = (older.end - chunk.arrival) * self.fps  # the ramp must finish within it
+        for older, chunk, sample_val in zip(covering, covering[1:], samples[1:]):
+            overlap = (older.end - chunk.arrival) * self.fps
             span = max(1.0, min(ramp + 1.0, overlap))
-            merged = blend(merged, sample, min(1.0, ((t - chunk.arrival) * self.fps + 1.0) / span))
+            merged = blend(merged, sample_val, min(1.0, ((t - chunk.arrival) * self.fps + 1.0) / span))
         return merged
 
-    def _announce(self):
-        if self.engaged_pub is not None:
-            self.engaged_pub.publish(Bool(data=self.engaged))
+    def _latched(self, trigger):
+        latch = self.merge.get('gripper_latch')
+        if not latch:
+            return trigger
+        if trigger >= latch[1]:
+            self.gripper_closed = True
+        elif trigger <= latch[0]:
+            self.gripper_closed = False
+        return 1.0 if self.gripper_closed else 0.0
 
     def _publish(self, position, quaternion, trigger, engaged=False):
-        """Publish a target: engaged, `position, quaternion` is the TCP goal, mapped to the target
-        that makes the teleop servo there; released, the target itself."""
+        if engaged:
+            self.last_goal = (np.array(position, dtype=float), Rotation.from_quat(quaternion))
+        if self.hand is not None:
+            trigger = self.hand
         position = np.asarray(position, dtype=float)
         if engaged:
             p0, R0, fp, fR = self.ref
@@ -531,22 +330,369 @@ class Runtime:
                 position = position + [self.jitter, 0.0, 0.0]
         self.published = (position, np.asarray(quaternion, dtype=float))
         msg = PoseStamped()
-        msg.header.stamp, msg.header.frame_id = self.node.get_clock().now().to_msg(), 'base'
+        sample = self.owner._clock_sample
+        stamp = (sample if sample is not None else self.node.get_clock().now()).to_msg()
+        msg.header.stamp, msg.header.frame_id = stamp, 'base'
         p, o = msg.pose.position, msg.pose.orientation
         p.x, p.y, p.z = (float(x) for x in position)
         o.x, o.y, o.z, o.w = (float(x) for x in quaternion)
         self.target_pub.publish(msg)
-        if trigger is not None:
+        if trigger is not None and self.trigger_pub is not None:
             self.trigger = self._latched(float(trigger)) if engaged else float(trigger)
             self.trigger_pub.publish(Float32(data=self.trigger))
 
-    def _latched(self, trigger):
-        """The policy's trigger through `gripper_latch` (open, close) hysteresis: fully closed or open."""
-        latch = self.merge.get('gripper_latch')
-        if not latch:
-            return trigger
-        if trigger >= latch[1]:
-            self.gripper_closed = True
-        elif trigger <= latch[0]:
-            self.gripper_closed = False
-        return 1.0 if self.gripper_closed else 0.0
+
+class Runtime:
+    """Unified engage/deadman gate for single-arm or bimanual pose chunks."""
+
+    def __init__(self, node, cfg, merge=None, start=None, on_start=None, grippers=False):
+        selected = cfg.get('arm', 'both')
+        if selected == 'both':
+            arm_names = ('left', 'right')
+        elif selected in ('left', 'right'):
+            arm_names = (selected,)
+        else:
+            raise ValueError(f"arm must be 'left', 'right', or 'both', got {selected!r}")
+        if not set(arm_names) <= set(cfg.get('arms', {})):
+            raise ValueError(f'runtime requires arm configs for {arm_names}')
+        if any(not np.isfinite(float(cfg[key])) or float(cfg[key]) <= 0 for key in ('fps', 'publish_rate')):
+            raise ValueError('fps and publish_rate must be finite and positive')
+
+        self.node = node
+        self.arm_names = arm_names
+        self._clock_sample = None
+        self.engaged = self.requested = self.held = self.fresh = False
+        self.settled, self.accept_after = -np.inf, np.inf
+        deadman = cfg['deadman']
+        self.deadman_id = deadman['frame_id']
+        self.deadman_button = int(deadman['button'])
+        if self.deadman_button < 0:
+            raise ValueError('deadman button must be nonnegative')
+        self.alive = -np.inf if deadman.get('alive') else np.inf
+        self.cuffs = {name: False for name in arm_names}
+        self._squeezed = {name: False for name in arm_names}
+        self._steering = {name: False for name in arm_names}
+
+        self.offsets = {}
+        self.height_correctors = {}
+        self.stall_pushes = {}
+        for name in arm_names:
+            arm_cfg = cfg['arms'][name]
+            offset = np.asarray(arm_cfg.get('offset', (0.0, 0.0, 0.0)), dtype=float)
+            if offset.shape != (3,) or not np.isfinite(offset).all():
+                raise ValueError(f'{name} offset must be three finite numbers (m)')
+            self.offsets[name] = offset
+            path = arm_cfg.get('height_corrector')
+            if path:
+                table = np.load(pathlib.Path(__file__).resolve().parents[3] / path)
+                z, offsets = np.asarray(table['z'], float), np.asarray(table['offsets'], float)
+                if (
+                    z.ndim != 1
+                    or offsets.shape[0] != len(z)
+                    or not (np.diff(z) > 0).all()
+                    or not np.isfinite(offsets).all()
+                ):
+                    raise ValueError(
+                        f'{name} height_corrector must hold increasing z and finite (len(z), steps) offsets'
+                    )
+                self.height_correctors[name] = (z, offsets)
+            if arm_cfg.get('stall_push'):
+                self.stall_pushes[name] = StallPush(**arm_cfg['stall_push'])
+
+        if isinstance(start, tuple) and len(arm_names) == 1:
+            start = {arm_names[0]: start}
+        self.arms = {
+            name: _ArmChannel(self, cfg['arms'][name], cfg, merge, start=(start or {}).get(name), grippers=grippers)
+            for name in arm_names
+        }
+        self.grippers = bool(grippers)
+        self.on_start = on_start
+        self.dt = next(iter(self.arms.values())).dt
+        if any(arm.horizon is not None and arm.horizon < 2 for arm in self.arms.values()):
+            raise ValueError('chunk horizon must contain at least two points')
+
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.engaged_pub = node.create_publisher(Bool, cfg['engaged'], latched)
+        homes = set()
+        for name in arm_names:
+            arm_cfg = cfg['arms'][name]
+            node.create_subscription(PoseStamped, arm_cfg['tcp'], lambda msg, name=name: self._on_tcp(name, msg), 10)
+            if arm_cfg.get('home'):
+                homes.add(arm_cfg['home'])
+            if arm_cfg.get('cuff'):
+                node.create_subscription(
+                    DigitalIOState, arm_cfg['cuff'], lambda msg, name=name: self._on_cuff(name, msg), 10
+                )
+            if arm_cfg.get('steering'):
+                node.create_subscription(
+                    Bool, arm_cfg['steering'], lambda msg, name=name: self._on_steering(name, msg), 10
+                )
+            if self.grippers:
+                for button, value in (('upper', 1.0), ('lower', 0.0)):
+                    topic = arm_cfg.get(f'{button}_button', f'/robot/digital_io/{name}_{button}_button/state')
+                    node.create_subscription(
+                        DigitalIOState, topic, lambda msg, name=name, value=value: self._on_button(name, value, msg), 10
+                    )
+        if cfg.get('home'):
+            homes.add(cfg['home'])
+        for topic in sorted(homes):
+            node.create_subscription(Empty, topic, self._on_home, 10)
+        node.create_subscription(Joy, deadman['topic'], self._on_joy, 10)
+        if deadman.get('alive'):
+            node.create_subscription(PoseStamped, deadman['alive'], lambda msg: setattr(self, 'alive', self._now()), 10)
+        node.create_subscription(RobotTrajectory, cfg['chunk'], self._on_chunk, 10)
+        self.source = Owner(node)
+        node.create_service(SetBool, cfg['engage'], self._on_engage)
+        node.create_timer(1.0 / float(cfg['publish_rate']), self._tick)
+        self._announce()
+        self.episodes = None
+        if cfg.get('episodes'):
+            from recorder.screen import SessionScreen
+
+            from .episodes import Episodes
+
+            screen = SessionScreen(node, cfg['episodes'].get('session')) if cfg['episodes'].get('screen') else None
+            self.episodes = Episodes(self, cfg['episodes'], screen)
+
+    @property
+    def episode_active(self):
+        return self.requested
+
+    @property
+    def correcting(self):
+        return any(self.cuffs.values())
+
+    def _now(self):
+        sample = self._clock_sample
+        return (sample if sample is not None else self.node.get_clock().now()).nanoseconds * 1e-9
+
+    @staticmethod
+    def _pose(position, quaternion):
+        p, q = np.array(position, dtype=float), np.array(quaternion, dtype=float)
+        if not np.isfinite(p).all() or not np.isfinite(q).all():
+            raise ValueError('nonfinite pose')
+        if abs(np.linalg.norm(q) - 1.0) > 1e-5:
+            raise ValueError('quaternion must be normalized')
+        return p, q
+
+    @staticmethod
+    def _seconds(stamp):
+        if stamp.sec < 0 or not 0 <= stamp.nanosec < 1_000_000_000:
+            raise ValueError('invalid timestamp')
+        return (stamp.sec * 1_000_000_000 + stamp.nanosec) * 1e-9
+
+    def _on_tcp(self, name, msg):
+        p, q = msg.pose.position, msg.pose.orientation
+        arm = self.arms[name]
+        try:
+            self._pose([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
+        except ValueError:
+            arm.tcp = None
+            return
+        arm._on_tcp(msg)
+        if name in self.stall_pushes:
+            self.stall_pushes[name].observe(self._now(), p.z)
+
+    def _tcp_fresh(self, now):
+        return all(arm.tcp is not None and 0 <= now - arm.tcp[2] < TCP_STALE for arm in self.arms.values())
+
+    def _wanted(self, now):
+        return self.requested or (self.held and now - self.alive < TCP_STALE)
+
+    def _on_joy(self, msg):
+        if msg.header.frame_id == self.deadman_id and len(msg.buttons) > self.deadman_button:
+            self.held = bool(msg.buttons[self.deadman_button])
+            if not self._wanted(self._now()):
+                self._release(self._now())
+
+    def _on_engage(self, request, response):
+        self.requested = bool(request.data)
+        if not self._wanted(self._now()):
+            self._release(self._now())
+        response.success = True
+        response.message = 'engage requested' if self.requested else 'released'
+        return response
+
+    def _on_home(self, msg):
+        self.requested = False
+        for arm in self.arms.values():
+            arm.hand, arm.hand_held = None, False
+            if self.grippers:
+                arm.trigger, arm.gripper_closed = 0.0, False
+        self._release(self._now(), reset_settle=True)
+
+    def _on_button(self, name, value, msg):
+        arm = self.arms[name]
+        if msg.state:
+            arm.hand, arm.hand_held = value, True
+        elif arm.hand_held:
+            arm.hand_held, arm.hand_released = False, self._now()
+
+    def _on_cuff(self, name, msg):
+        self._squeezed[name] = bool(msg.state)
+        self._update_cuffs()
+
+    def _on_steering(self, name, msg):
+        self._steering[name] = bool(msg.data)
+        self._update_cuffs()
+
+    def _update_cuffs(self):
+        previous = any(self.cuffs.values())
+        self.cuffs = {name: self._squeezed[name] and not self._steering[name] for name in self.cuffs}
+        if previous or any(self.cuffs.values()):
+            self._release(self._now(), reset_settle=True)
+
+    def _announce(self):
+        self.engaged_pub.publish(Bool(data=self.engaged))
+
+    def _release(self, now, reset_settle=False):
+        was_engaged = self.engaged
+        self.engaged, self.accept_after = False, np.inf
+        if was_engaged or reset_settle:
+            self.settled = now
+        for arm in self.arms.values():
+            arm._released(arm.tcp is not None and 0 <= now - arm.tcp[2] < TCP_STALE)
+            arm.chunks, arm.segment, arm.entry, arm.approach = [], None, None, None
+            arm.accept_after, arm.ref, arm.last_goal = np.inf, None, None
+            arm.settled = self.settled
+        for push in self.stall_pushes.values():
+            push.reset()
+        if was_engaged:
+            self._announce()
+
+    def _approach(self, now):
+        for arm in self.arms.values():
+            if arm.start is not None:
+                arm._approach(now)
+            else:
+                p, R = arm.hold
+                arm._publish(p, R.as_quat(), None, engaged=True)
+        if all(arm.start is None for arm in self.arms.values()):
+            self.accept_after = now
+            for arm in self.arms.values():
+                arm.chunks, arm.segment, arm.accept_after = [], None, now
+            if self.on_start is not None:
+                self.on_start()
+
+    def _on_chunk(self, msg):
+        if not self.source.accepts(msg):
+            return
+        now = self._now()
+        if any(arm.start is not None for arm in self.arms.values()):
+            return
+        if not self.engaged or not self._wanted(now) or not self._tcp_fresh(now) or any(self.cuffs.values()):
+            return
+        trajectory = msg.multi_dof_joint_trajectory
+        grippers = msg.joint_trajectory.points
+        expected_tcp = [f'{name}_tcp' for name in self.arm_names]
+        expected_grip = [f'{name}_gripper' for name in self.arm_names]
+        if (
+            list(trajectory.joint_names) != expected_tcp
+            or len(trajectory.points) < 2
+            or (bool(grippers) != self.grippers)
+            or (
+                grippers
+                and (
+                    list(msg.joint_trajectory.joint_names) != expected_grip
+                    or len(grippers) != len(trajectory.points)
+                    or any(len(p.positions) != len(self.arm_names) for p in grippers)
+                )
+            )
+        ):
+            return
+        try:
+            t0 = self._seconds(msg.joint_trajectory.header.stamp)
+            other_stamp = self._seconds(trajectory.header.stamp)
+            if other_stamp != 0 and other_stamp != t0:
+                return
+            if t0 < self.accept_after or t0 > now:
+                return
+            times = t0 + np.array([self._seconds(p.time_from_start) for p in trajectory.points])
+            if not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
+                return
+            poses = {name: ([], []) for name in self.arm_names}
+            for point in trajectory.points:
+                if len(point.transforms) != len(self.arm_names):
+                    return
+                for name, transform in zip(self.arm_names, point.transforms):
+                    p, q = transform.translation, transform.rotation
+                    p, q = self._pose([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
+                    poses[name][0].append(p)
+                    poses[name][1].append(q)
+            triggers = (
+                {name: np.clip([p.positions[i] for p in grippers], 0.0, 1.0) for i, name in enumerate(self.arm_names)}
+                if grippers
+                else None
+            )
+            if triggers is not None and not all(np.isfinite(v).all() for v in triggers.values()):
+                return
+            chunks = {}
+            for name, arm in self.arms.items():
+                n = arm.horizon or len(times)
+                if times[:n][-1] < now:
+                    return
+                p, q = poses[name]
+                points = np.array(p[:n]) + self.offsets[name]
+                if name in self.height_correctors:
+                    z, offsets = self.height_correctors[name]
+                    step = np.array([np.interp(arm.tcp[0][2], z, offsets[:, k]) for k in range(offsets.shape[1])])
+                    points[:, 2] += step[np.minimum(np.arange(len(points)), len(step) - 1)]
+                if name in self.stall_pushes:
+                    points[:, 2] -= self.stall_pushes[name].update(now, times[:n], np.array(p[:n])[:, 2])
+                trigger = None if triggers is None else triggers[name][:n].copy()
+                chunks[name] = Chunk(times[:n].copy(), points, Rotation.from_quat(q[:n]), trigger, now)
+        except (ValueError, TypeError, OverflowError):
+            return
+        for name, arm in self.arms.items():
+            arm.chunks.append(chunks[name])
+            if arm.hand is not None and not arm.hand_held and t0 > arm.hand_released:
+                arm.hand = None
+
+    def _covered(self, t):
+        return all(
+            any(c.t[0] <= t <= c.end and c.arrival <= t + 1e-9 for c in arm.chunks) for arm in self.arms.values()
+        )
+
+    def _tick(self):
+        self._clock_sample = self.node.get_clock().now()
+        try:
+            self._tick_at(self._now())
+        finally:
+            self._clock_sample = None
+
+    def _tick_at(self, now):
+        fresh = self._tcp_fresh(now)
+        if fresh and not self.fresh:
+            self.settled = max(self.settled, now)
+        self.fresh = fresh
+        if not fresh or not self._wanted(now) or any(self.cuffs.values()):
+            self._release(now)
+            return
+        if not self.engaged:
+            if any(arm.frozen is None for arm in self.arms.values()) or now - self.settled < SETTLE:
+                self._release(now)
+                return
+            self.engaged, self.accept_after = True, now
+            for arm in self.arms.values():
+                p, q, _ = arm.tcp
+                R = Rotation.from_quat(q)
+                arm.engaged, arm.accept_after, arm.settled = True, now, self.settled
+                arm.ref = (p, R, arm.frozen[0], Rotation.from_quat(arm.frozen[1]))
+                arm.hold, arm.last_goal = (p, R), (p, R)
+            self._announce()
+        if any(arm.start is not None for arm in self.arms.values()):
+            self._approach(now)
+            return
+        if not self._covered(now):
+            for arm in self.arms.values():
+                arm.hold = arm.last_goal
+                arm.segment, arm.entry = None, None
+        first = next(iter(self.arms.values()))
+        if first.segment is None or now - first.segment[0] >= self.dt:
+            for arm in self.arms.values():
+                arm._policy_step(now)
+        for arm in self.arms.values():
+            start, (p0, R0, trigger), (p1, R1) = arm.segment
+            a = min((now - start) * arm.fps, 1.0)
+            R = Slerp([0.0, 1.0], Rotation.concatenate([R0, R1]))(a)
+            arm._publish(p0 + a * (p1 - p0), R.as_quat(), trigger, engaged=True)
