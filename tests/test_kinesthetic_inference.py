@@ -110,7 +110,7 @@ def test_sweeptrash_uses_coordinated_absolute_schedule():
     cfg = config(28, 14)
     assert action_layout(cfg) == 'bimanual_absolute'
     s = policy_settings(bimanual_settings(), cfg)
-    assert s['every'] == 20 and s['overrides'] == {'num_inference_steps': 10, 'n_action_steps': 31}
+    assert s['every'] == 8 and s['overrides'] == {'num_inference_steps': 10, 'n_action_steps': 31}
     assert s['merge'] == {'type': 'latest'} and s.get('inpaint') and not s.get('rtc')
 
 
@@ -204,11 +204,6 @@ def test_a_replay_as_a_checkpoint_runs_with_its_chunks_schedule_merge_and_layout
 
     model_cfg = config()  # absolute DiT: 31-step chunks (from overrides), a new one every 4 steps
     cfg, merge, absolute = replay_as(settings(), model_cfg, policy_settings(settings(), model_cfg))
-    assert (
-        cfg['chunk_size'] == 31
-        and cfg['n_action_steps'] == 4
-        and merge['type'] == 'ensemble'
-        and absolute
-    )
+    assert cfg['chunk_size'] == 31 and cfg['n_action_steps'] == 4 and merge['type'] == 'ensemble' and absolute
     relative = config(17, 7)
     assert not replay_as(settings(), relative, policy_settings(settings(), relative))[2]

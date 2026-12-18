@@ -244,7 +244,7 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
 
 def _stream_tail(config):
     """A StreamTail on its own spinning node for the config's capture-time image topics, or None without any."""
-    if not any(i.get('time') == 'capture' for i in config['topics'].get('images', [])):
+    if not any((i.get('export_time') or i.get('time')) == 'capture' for i in config['topics'].get('images', [])):
         return None
     import rclpy
 

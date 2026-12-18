@@ -44,7 +44,11 @@ def attach(node, config: dict, topic_of) -> StreamTail:
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import CompressedImage, Image
 
-    topics = [topic_of(i['topic']) for i in config['topics'].get('images', []) if i.get('time') == 'capture']
+    topics = [
+        topic_of(i.get('export_topic', i['topic']))
+        for i in config['topics'].get('images', [])
+        if (i.get('export_time') or i.get('time')) == 'capture'
+    ]
     tail = StreamTail(topics)
     for topic in topics:
         kind = CompressedImage if topic.endswith('/compressed') else Image
