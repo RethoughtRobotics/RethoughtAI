@@ -275,7 +275,7 @@ class Trainer:
 
     def _poll_once(self):
         if self.run is None:
-            self.starting = 'no trainer: Start trainer'
+            self.starting = 'not started: Start training'
             return
         command = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
@@ -462,7 +462,7 @@ class App:
         session_menu, robot_menu, trainer_menu = tk.Menu(menu), tk.Menu(menu), tk.Menu(menu)
         menu.add_cascade(label='Session', menu=session_menu, underline=0)
         menu.add_cascade(label='Robot', menu=robot_menu, underline=0)
-        menu.add_cascade(label='Trainer', menu=trainer_menu, underline=0)
+        menu.add_cascade(label='Training', menu=trainer_menu, underline=0)
         session_menu.add_command(label='Open session...', accelerator='Ctrl+O', command=self.open_sessions)
         session_menu.add_command(label='Save and switch', accelerator='Ctrl+S', command=self.switch)
         session_menu.add_command(label='Back to this session', command=lambda: self.review(None))
@@ -470,7 +470,7 @@ class App:
         session_menu.add_command(label='Exit', command=self.close)
         robot_menu.add_command(label='Start session', accelerator='F5', command=self.start)
         robot_menu.add_command(label='Stop', accelerator='Shift+F5', command=self.stop)
-        trainer_menu.add_command(label='Start trainer...', command=self.start_trainer)
+        trainer_menu.add_command(label='Start training...', command=self.start_trainer)
         trainer_menu.add_command(label='Reset model...', command=self.reset)
         root.config(menu=menu)
         root.bind('<Control-o>', lambda _: self.open_sessions())
@@ -483,7 +483,7 @@ class App:
         ttk.Button(bar, text='Start session', command=self.start).pack(side='left')
         ttk.Button(bar, text='Stop', command=self.stop).pack(side='left', padx=(4, 0))
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
-        ttk.Button(bar, text='Start trainer...', command=self.start_trainer).pack(side='left')
+        ttk.Button(bar, text='Start training...', command=self.start_trainer).pack(side='left')
         ttk.Button(bar, text='Reset model...', command=self.reset).pack(side='left', padx=(4, 0))
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
         ttk.Label(bar, text='Session:').pack(side='left')
@@ -536,11 +536,13 @@ class App:
         for row, key in enumerate(('robot', 'recording', 'policy', 'trainer')):
             light = tk.Label(pipeline, text='\u25a0', font=BOLD, bg=WINDOW, fg=COLORS['off'])
             light.grid(row=row, column=0, sticky='w')
-            ttk.Label(pipeline, text=key.capitalize(), width=10).grid(row=row, column=1, sticky='w')
+            ttk.Label(pipeline, text=key.replace('trainer', 'training').capitalize(), width=10).grid(
+                row=row, column=1, sticky='w'
+            )
             label = ttk.Label(pipeline, text='', foreground=DIM)
             label.grid(row=row, column=2, sticky='w')
             self.lights[key] = (light, label)
-        gpu = ttk.LabelFrame(side, text='Trainer GPUs')
+        gpu = ttk.LabelFrame(side, text='Training GPUs')
         gpu.pack(fill='both', expand=True, pady=(6, 0))
         self.gpu_canvas = tk.Canvas(
             gpu, width=300, height=170, bg=PANEL, highlightthickness=1, highlightbackground=LINE
@@ -642,7 +644,7 @@ class App:
         if not messagebox.askyesno(
             'Reset model',
             'Start the model over from untrained weights? Episodes and models '
-            'so far are set aside on the trainer, not deleted.',
+            'so far are set aside on the training machine, not deleted.',
         ):
             return
         tr = self.trainer
@@ -709,7 +711,7 @@ class App:
 
         if self.trainer.status and time.time() - self.trainer.status.get('updated', 0) < 60:
             if not messagebox.askyesno(
-                'Start trainer',
+                'Start training',
                 f'{self.trainer.run} is training now. Stop it and start a new trainer (an untrained model)? '
                 'Its models are kept.',
             ):
@@ -737,7 +739,7 @@ class App:
         (runs / f'{run}.yaml').write_text(
             yaml.safe_dump({'command': command[1:], 'started': datetime.now().isoformat(timespec='seconds')})
         )
-        self.note = f'starting trainer {run}'
+        self.note = f'starting training {run}'
 
         def start():
             # One trainer at a time: any live trainer of ours on that machine stops first (two halve each other's
@@ -756,9 +758,9 @@ class App:
             with open(log, 'wb') as out:
                 done = subprocess.run(command, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             if done.returncode:
-                self.note = f'trainer {run} failed to start (logs/{log.name})'
+                self.note = f'training {run} failed to start (logs/{log.name})'
                 return
-            self.note = f'trainer {run} started'
+            self.note = f'training {run} started'
             self.trainer.use(run)
             save_session(self.sender.session, self.model_name, run)
 
@@ -770,7 +772,7 @@ class App:
         win = tk.Toplevel(self.root, bg=WINDOW)
         win.title('Open session')
         win.transient(self.root)
-        columns = ('task', 'demos', 'rollouts', 'last used', 'trainer run')
+        columns = ('task', 'demos', 'rollouts', 'last used', 'training run')
         tree = ttk.Treeview(win, columns=columns, show='headings', height=14)
         for c, w in zip(columns, (320, 70, 70, 150, 260), strict=True):
             tree.heading(c, text=c[:1].upper() + c[1:], anchor='w')
@@ -1154,7 +1156,7 @@ class App:
             y = 8 + i * 80
             util, used, total = float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
             shared = apps.count(uuid)
-            mine = ' (trainer)' if index == str(self.cfg['trainer_gpu']) else ''
+            mine = ' (training)' if index == str(self.cfg['trainer_gpu']) else ''
             c.create_text(
                 8,
                 y,
@@ -1237,7 +1239,7 @@ class App:
             sps = s.get('steps_per_s')
             gpus = (g.split(',') for g in tr.gpu.splitlines() if g.count(',') == 4)
             usage = '  '.join(f'GPU{g[0]} {g[1].strip()} {int(g[2].split()[0]) / 1024:.0f}G' for g in gpus)
-            processes.append((tr.name, 'trainer', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
+            processes.append((tr.name, 'training', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
         se = self.sender
         ago = f'last {time.time() - se.last:.0f} s ago' if se.last else f'watching {se.shards.name}'
         processes.append((
