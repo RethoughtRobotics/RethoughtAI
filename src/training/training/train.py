@@ -32,7 +32,6 @@ from adapter.pose6d import RELATIVE
 from .augment import ABCAugment
 from .ckpt_sync import CheckpointSync
 from .compute_stats import compute_stats
-from .plan_metrics import plan_stats, sample_plans
 from .quota_sampler import QuotaSampler
 from .replay_sampler import ReplaySampler
 from .warmstart import (
@@ -61,31 +60,6 @@ def _json_stats_to_tensors(stats: dict, device: torch.device) -> dict:
             for name in ('mean', 'std', 'min', 'max')
             if s.get(name) is not None
         }
-    return out
-
-
-def parse_state_dims(spec: str | None) -> list[int] | None:
-    """'0-9' or '9' or '0-2,9' to indices into the 17-D state ([tcp.xyz 0-2, R_tcp cols 3-8, gripper 9,
-    joints 10-16]); None keeps all 17."""
-    if spec is None:
-        return None
-    dims = []
-    for part in spec.split(','):
-        lo, _, hi = part.strip().partition('-')
-        dims.extend(range(int(lo), int(hi or lo) + 1))
-    if not dims or len(set(dims)) != len(dims) or not all(0 <= d < 17 for d in dims):
-        raise SystemExit(f'--state_dims {spec!r}: need distinct indices in 0..16')
-    return dims
-
-
-def select_state_stats(stats: dict, dims: list[int]) -> dict:
-    """The 17-D state's stats cut to `dims`. Every other key, the action's included, is left exactly as
-    computed, so an ablation normalizes its actions identically to the full-state run."""
-    out = dict(stats)
-    out['observation.state'] = {
-        name: ([v[d] for d in dims] if isinstance(v, list) and len(v) == 17 else v)
-        for name, v in stats['observation.state'].items()
-    }
     return out
 
 
@@ -382,8 +356,7 @@ def save_ckpt(
     output_dir: Path,
     stats: dict,
     plain=None,
-    state_dims: list[int] | None = None,
-    actions: str = 'tcp_relative',
+    actions: str = RELATIVE,
     trained_on: dict | None = None,
     training: dict | None = None,
     state_names: list[str] | None = None,
@@ -393,16 +366,9 @@ def save_ckpt(
     model_dir.mkdir(parents=True, exist_ok=True)
     policy.save_pretrained(model_dir)
 
-    # Save stats alongside the model so inference can reconstruct normalization
     with open(model_dir / 'normalization_stats.json', 'w') as f:
         json.dump(stats, f, indent=2)
-    if state_dims is not None:
-        # Which of the 17-D state's dimensions the policy sees, in order: inference must cut the same ones.
-        with open(model_dir / 'state_dims.json', 'w') as f:
-            json.dump({'of': 17, 'dims': state_dims}, f)
     if actions != 'tcp_relative':
-        # What the policy reads and outputs: inference must not apply the TCP-relative transform to it.
-        # With the state names it was trained on: inference reads the pose layout from them (adapter.pose6d).
         with open(model_dir / 'actions.json', 'w') as f:
             json.dump({'actions': actions, **({'state_names': list(state_names)} if state_names else {})}, f)
 
@@ -427,32 +393,14 @@ def save_ckpt(
 
 
 @torch.no_grad()
-def evaluate(
-    model,
-    policy,
-    dataloader,
-    preprocessor,
-    device,
-    use_autocast: bool,
-    postprocessor=None,
-    plan_samples: int = 0,
-    plan_stride: int = 1,
-) -> dict:
-    """Mean loss (and loss components) over the held-out episodes, in eval mode, and with `plan_samples`, the
-    position error and spread of plans sampled on every `plan_stride`-th frame.
-
-    The RNG is reseeded so that stochastic losses (flow/diffusion noise, timesteps) draw the same
-    samples every time, which keeps the curve comparable across steps.
-    """
+def evaluate(model, policy, dataloader, preprocessor, device, use_autocast: bool) -> dict:
+    """Mean loss (and loss components) over held-out episodes in eval mode with a fixed RNG seed."""
     policy.eval()
     totals: dict[str, float] = {}
-    plan_totals: dict[str, float] = {}
-    n = n_plans = 0
-    start = policy.config.n_obs_steps - 1
+    n = 0
     with torch.random.fork_rng(devices=[device] if device.type == 'cuda' else []):
         torch.manual_seed(0)
-        for i, batch in enumerate(dataloader):
-            demonstrated = batch['action'][::plan_stride, start : start + policy.config.n_action_steps]
+        for batch in dataloader:
             for k in list(batch.keys()):
                 if 'image' in k and batch[k].dtype == torch.uint8:
                     batch[k] = batch[k].to(device, non_blocking=True).to(torch.float32) / 255.0
@@ -466,18 +414,8 @@ def evaluate(
                     if isinstance(v, (int, float)):
                         totals[k] = totals.get(k, 0.0) + v * bs
             n += bs
-            if plan_samples:
-                with torch.autocast('cuda', dtype=torch.bfloat16, enabled=use_autocast):
-                    plans = sample_plans(policy, batch, plan_samples, plan_stride, postprocessor, device, seed=i)
-                for k, v in plan_stats(plans, demonstrated).items():
-                    plan_totals[k] = plan_totals.get(k, 0.0) + v * len(plans)
-                n_plans += len(plans)
     policy.train()
-    metrics = {k: v / max(n, 1) for k, v in totals.items()}
-    metrics.update({k: v / max(n_plans, 1) for k, v in plan_totals.items()})
-    if n_plans:
-        metrics['plan_error_over_spread'] = metrics['plan_error_mm'] / max(metrics['plan_spread_mm'], 1e-6)
-    return metrics
+    return {k: v / max(n, 1) for k, v in totals.items()}
 
 
 def train(args):
@@ -575,25 +513,11 @@ def train(args):
             train_episodes,
             args.actions,
         )
-    state_dims = parse_state_dims(args.state_dims)
-    if args.actions != 'tcp_relative' and state_dims is not None:
-        raise SystemExit('--state_dims index the 17-D TCP-relative state; other --actions keep their own state')
     if args.init_from:
         actions_file = Path(args.init_from) / 'actions.json'
         trained = json.loads(actions_file.read_text())['actions'] if actions_file.exists() else 'tcp_relative'
         if trained != args.actions:
             raise SystemExit(f'--actions {args.actions}: {args.init_from} was trained on {trained} actions')
-        if state_dims is not None:
-            raise SystemExit("--state_dims with --init_from: the checkpoint's state layout is fixed")
-        # A state-ablation checkpoint: its saved stats are already cut, so only the data must be cut the same way.
-        dims_file = Path(args.init_from) / 'state_dims.json'
-        if dims_file.exists():
-            state_dims = json.loads(dims_file.read_text())['dims']
-            logger.info(f'State dims of {args.init_from}: {state_dims} of 17')
-    elif state_dims is not None:
-        # The cache holds the full 17-D stats; only the state's are cut, the action's stay as computed.
-        stats_json = select_state_stats(stats_json, state_dims)
-        logger.info(f'State dims kept: {state_dims} of 17')
     if args.vision_encoder and VISION_RECIPES[args.vision_encoder].pretraining_stats:
         # Normalize images as the encoder was pretrained (ABC-DiT), not by this dataset's colours. The stats
         # are saved with every checkpoint, so inference normalizes the same way.
@@ -626,9 +550,7 @@ def train(args):
         # Ship uint8 frames from DataLoader workers (4x less IPC than float32); converted on GPU below.
         return_uint8=True,
     )
-    train_dataset = CupToContainerDataset(
-        base_train, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
-    )
+    train_dataset = CupToContainerDataset(base_train, stats_json, cameras=args.cameras, actions=args.actions)
     logger.info(f'Cameras: {train_dataset.meta.camera_keys}')
     logger.info(f'Training frames: {len(train_dataset)}')
 
@@ -660,9 +582,7 @@ def train(args):
                 return_uint8=True,
             )
             frames = CorrectionFrames(
-                CupToContainerDataset(
-                    base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
-                ),
+                CupToContainerDataset(base, stats_json, cameras=args.cameras, actions=args.actions),
                 image_shapes,
                 extra,
                 human_steps=args.corrections_interventions_only,
@@ -839,9 +759,7 @@ def train(args):
             video_backend=args.video_backend,
             return_uint8=True,
         )
-        val_dataset = CupToContainerDataset(
-            base_val, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
-        )
+        val_dataset = CupToContainerDataset(base_val, stats_json, cameras=args.cameras, actions=args.actions)
         logger.info(f'Validation frames: {len(val_dataset)} (episodes {val_episodes})')
         val_workers = min(4, args.num_workers)
         val_dataloader = torch.utils.data.DataLoader(
@@ -952,7 +870,6 @@ def train(args):
             root,
             stats_json,
             None,
-            state_dims,
             args.actions,
             trained_on,
             training_record(step, time.perf_counter() - t_start, device),
@@ -996,9 +913,7 @@ def train(args):
             # so it shares a batch with demos.
             extra = set(base.meta.features) - set(base_train.meta.features)
             return base, CorrectionFrames(
-                CupToContainerDataset(
-                    base, stats_json, cameras=args.cameras, state_dims=state_dims, actions=args.actions
-                ),
+                CupToContainerDataset(base, stats_json, cameras=args.cameras, actions=args.actions),
                 {},
                 extra,
                 human_steps=rollout,
@@ -1032,8 +947,6 @@ def train(args):
                     [index],
                     args.actions,
                 )
-            if state_dims is not None:
-                new = select_state_stats(new, state_dims)
             if args.vision_encoder and VISION_RECIPES[args.vision_encoder].pretraining_stats:
                 new.update({k: v for k, v in stats_json.items() if k.startswith('observation.images.')})
             stats_json.clear()
@@ -1115,22 +1028,8 @@ def train(args):
                 wandb.log({'train/loss': avg_loss, 'train/lr': lr, 'train/steps_per_sec': sps, **extra}, step=step)
 
         if val_dataloader is not None and (step % args.val_freq == 0 or step == args.steps):
-            plan_samples = (
-                args.val_plan_samples if args.policy_type == 'multi_task_dit' and args.actions == 'tcp_relative' else 0
-            )
-            val_metrics = evaluate(
-                model,
-                policy,
-                val_dataloader,
-                preprocessor,
-                device,
-                use_autocast,
-                postprocessor,
-                plan_samples,
-                args.val_plan_stride,
-            )
-            plan_note = f'  plan_error={val_metrics["plan_error_mm"]:.1f} mm' if 'plan_error_mm' in val_metrics else ''
-            logger.info(f'step {step:6d}/{args.steps}  val_loss={val_metrics["loss"]:.4f}{plan_note}')
+            val_metrics = evaluate(model, policy, val_dataloader, preprocessor, device, use_autocast)
+            logger.info(f'step {step:6d}/{args.steps}  val_loss={val_metrics["loss"]:.4f}')
             if use_wandb:
                 wandb.log({f'val/{k}': v for k, v in val_metrics.items()}, step=step)
             if corr_val_dataloader is not None:
@@ -1535,13 +1434,6 @@ def parse_args():
     p.add_argument(
         '--val_freq', type=int, default=2000, help='Log loss on the held-out episodes every N steps (0 disables)'
     )
-    p.add_argument(
-        '--val_plan_samples',
-        type=int,
-        default=6,
-        help='Multi-Task DiT: plans sampled per held-out frame to log error in mm (0 disables)',
-    )
-    p.add_argument('--val_plan_stride', type=int, default=5, help='Sample plans on every Nth held-out frame')
     p.add_argument('--num_workers', type=int, default=8)
     p.add_argument('--hub_repo_id', type=str, default=None)
     p.add_argument(
@@ -1783,12 +1675,6 @@ def parse_args():
         help=f'{RELATIVE}: adapter.pose6d, 6-D rotations and chunks relative to the current pose (every dataset from '
         "now on, any arms); tcp_relative: one arm's 15-D state and 8-D absolute TCP goals, as a 17-D state and 7-D "
         'TCP-relative actions (CupToContainer); raw: state and actions as the dataset stores them',
-    )
-    p.add_argument(
-        '--state_dims',
-        default=None,
-        help="Keep only these of the 17 state dims, e.g. '0-9' (TCP pose + gripper) or '9' (gripper); "
-        '0-2 tcp.xyz, 3-8 R_tcp cols, 9 gripper, 10-16 joints (default: all 17)',
     )
     p.add_argument(
         '--corrections_val_episodes',
