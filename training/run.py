@@ -265,6 +265,10 @@ def start(args) -> None:
     recipe = yaml.safe_load(recipe_path.read_text())
     for assignment in args.set:
         apply_set(recipe, assignment)
+    srv = server('smoke' if args.smoke else args.on)
+    if (recipe.get('train') or {}).get('live_dir') and not recipe.get('dataset') and srv.get('live_dataset'):
+        recipe['dataset'] = srv['live_dataset']
+        recipe['revision'] = srv.get('live_revision', 'main')
     if not recipe.get('dataset') or not recipe.get('revision'):
         sys.exit(f'{args.recipe} names no dataset: --set dataset=OWNER/NAME --set revision=COMMIT')
     run = f'smoke_{args.run}' if args.smoke else args.run
@@ -278,9 +282,9 @@ def start(args) -> None:
     if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
         sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
     trainer = git(ROOT, 'rev-parse', 'HEAD')
-    if not git(ROOT, 'branch', '-r', '--contains', trainer):
+    is_live = bool((recipe.get('train') or {}).get('live_dir'))
+    if not is_live and not git(ROOT, 'branch', '-r', '--contains', trainer):
         sys.exit(f'rethought_ai {trainer[:12]} is not pushed: a run must be reproducible from public code')
-    srv = server('smoke' if args.smoke else args.on)
     if args.gpu is not None:
         srv = {**srv, 'setup': [*srv.get('setup', []), f'export CUDA_VISIBLE_DEVICES={int(args.gpu)}']}
     host, root = srv['host'], srv['root']

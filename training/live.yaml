@@ -7,8 +7,6 @@ trainer_on:
 trainer_gpu: 0
 trainer_recipe: training/offline.yaml
 trainer_set:
-  dataset:
-  revision:
   train.decay_at: '[]'
   train.train_episodes: 1
   train.passes: 10

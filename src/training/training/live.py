@@ -220,15 +220,23 @@ class Trainer:
     def __init__(self, cfg, run):
         target = cfg.get('trainer_on')
         if target == 'local' or (not target and not (AI / 'server.yaml').exists()):
-            self.is_local, self.host, self.name = True, None, 'local'
+            self.is_local, self.host, self.name, self.on = True, None, 'local', None
             self.root = str((AI / cfg['root'] / 'runs').resolve())
         else:
             mod = run_py()
             try:
-                srv = mod.server(target or None)
+                on = target or 'default'
+                srv = mod.server(on)
             except SystemExit:
+                on = None
                 srv = mod.server(None)
-            self.is_local, self.host, self.name, self.root = False, srv['host'], srv['host'].split('.')[0], srv['root']
+            self.is_local, self.host, self.name, self.root, self.on = (
+                False,
+                srv['host'],
+                srv['host'].split('.')[0],
+                srv['root'],
+                on,
+            )
         self.use(run)
         threading.Thread(target=self._poll, daemon=True).start()
 
@@ -686,7 +694,8 @@ class App:
             if self.session_recorder.running
             else (' (external recorder)' if _proc_running('record record ') else '')
         )
-        self.status_label.config(text=f'session: {name}{suffix}')
+        note = f'  |  {self.note}' if self.note else ''
+        self.status_label.config(text=f'session: {name}{suffix}{note}')
 
     def use_session(self):
         name = self.sender.session if self.session.get() == '' else self.session.get().strip().replace(' ', '_')
@@ -799,7 +808,7 @@ class App:
             return
 
         sets = [x for key, value in values.items() for x in ('--set', f'{key}={value}')]
-        on = self.cfg.get('trainer_on')
+        on = self.trainer.on
         cmd = [
             sys.executable,
             str(AI / 'training' / 'run.py'),
@@ -1241,6 +1250,7 @@ class App:
                 photo = ImageTk.PhotoImage(image)
                 label.config(image=photo, width=photo.width(), height=photo.height())
                 label.image = photo
+        self._set_status()
         self.navigate()
         self.root.after(200, self.refresh)
 
