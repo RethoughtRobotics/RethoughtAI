@@ -270,9 +270,6 @@ def start(args) -> None:
         apply_set(recipe, assignment)
     srv = server('smoke' if args.smoke else args.on)
     is_live = bool((recipe.get('train') or {}).get('live_dir'))
-    if is_live and not recipe.get('dataset') and srv.get('live_dataset'):
-        recipe['dataset'] = srv['live_dataset']
-        recipe['revision'] = srv.get('live_revision', 'main')
     if not is_live and (not recipe.get('dataset') or not recipe.get('revision')):
         sys.exit(f'{args.recipe} names no dataset: --set dataset=OWNER/NAME --set revision=COMMIT')
     run = f'smoke_{args.run}' if args.smoke else args.run

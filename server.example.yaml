@@ -17,6 +17,3 @@ clock_tolerance: 0.05
 #   setup:
 #     - export HF_HOME=$HOME/.cache/huggingface
 #   submit: setsid nohup bash {job} > {log} 2>&1 < /dev/null & echo $!
-#  # Optional template dataset for scripts/live_train shape compilation:
-#  # live_dataset: <user>/<dataset>
-#  # live_revision: <commit>
