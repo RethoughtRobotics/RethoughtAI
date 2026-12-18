@@ -2,7 +2,7 @@
 
 # RethoughtAI
 
-Record, adapt and run robot learning policies on ROS 2.
+Record demonstrations, export LeRobot v3 datasets, train policies (offline or live continual correction), and deploy them on ROS 2 robots.
 
 <a href="https://andnet-deboer.github.io/assets/images/projects/bringbackbaxter/overview-web.mp4"><img src="assets/overview.jpg" alt="Project overview video: teaching Baxter by hand, live inpainting, policy rollouts and corrections" width="100%" /></a>
 
@@ -10,11 +10,11 @@ Record, adapt and run robot learning policies on ROS 2.
 
 </div>
 
-RethoughtAI records teleoperated demonstrations to MCAP, converts them to [LeRobot](https://github.com/huggingface/lerobot) v3 datasets, trains policies (ACT, SmolVLA, VITA, Multi-Task DiT, GR00T, pi0.5) and runs them back on the robot. It is built for Baxter with [baxter_sdk](https://github.com/RethoughtRobotics/BaxterSDK) and also has configs for Sawyer and any ROS 2 robot.
+RethoughtAI records teleoperated and hand-guided demonstrations to MCAP, converts them to [LeRobot](https://github.com/huggingface/lerobot) v3 datasets, trains **Multi-Task DiT** and **SmolVLA** policies (offline or live continual correction with cuff interventions), and deploys them on Baxter with [BaxterSDK](https://github.com/RethoughtRobotics/BaxterSDK).
 
 ## Install
 
-Requires [uv](https://docs.astral.sh/uv/) and ROS 2.
+Requires [uv](https://docs.astral.sh/uv/) and ROS 2 (Jazzy, Kilted, or Lyrical).
 
 ```bash
 git clone https://github.com/RethoughtRobotics/RethoughtAI.git
@@ -22,51 +22,64 @@ cd RethoughtAI
 uv sync
 ```
 
+For remote GPU serving or training, copy [server.example.yaml](server.example.yaml) to `server.yaml` (gitignored) and set your GPU host.
+
 ## Pipeline
 
 ### 1. Record
 
 ```bash
-uv run record record configs/baxter.yaml --session CupToContainer
+uv run record record configs/baxter.yaml --session MyTask
 ```
 
-Episodes are started and saved with the robot's buttons (Baxter) or the keyboard (`configs/generic.yaml`). See [src/recorder](src/recorder/README.md).
+Episodes are started, stopped, saved, or discarded using the VR thumbstick or robot buttons. See [src/recorder](src/recorder/README.md).
 
-### 2. Adapt
+### 2. Adapt (Export to LeRobot v3)
 
 ```bash
-uv run adapt lerobot recorder/data/CupToContainer --repo-id <user>/CupToContainer \
-    --task "Pick up the blue cup and place it in the red container"
-uv run adapt push datasets/CupToContainer --repo-id <user>/CupToContainer
+uv run adapt lerobot recorder/data/MyTask \
+    --config configs/baxter.yaml \
+    --labels measured --lead 6 --gripper \
+    --repo-id <user>/MyTask \
+    --task "<task description>"
+uv run adapt push datasets/MyTask --repo-id <user>/MyTask
 ```
 
-See [src/adapter](src/adapter/README.md).
+`configs/baxter.yaml` defines raw camera topics for low-latency inference and optional `export_topic` / `export_time: capture` topics for inpainted training frames. See [src/adapter](src/adapter/README.md).
 
-### 3. Train
+### 3. Train (Offline or Live)
 
 ```bash
-training/run.py start training/offline.yaml RUN --set dataset=<owner>/<dataset> --set revision=<commit>
+# Offline training (from scratch, or fine-tune with --set init_from=... --set extra.dataset=...)
+training/run.py start training/offline.yaml RUN --set dataset=<user>/MyTask --set revision=<commit>
+training/run.py finish RUN
+
+# Live continual-correction training
+scripts/live_train
 ```
 
-See [training](training/README.md).
+Every run writes its immutable trace to `training/history/<run>/meta.json`. See [training/README.md](training/README.md).
 
-### 4. Run
+### 4. Deploy
 
-Start the teleop in `baxter_sdk` first, then the policy here:
+Start Baxter in policy mode via `baxter_bringup`, then launch the policy server and runtime:
 
 ```bash
-../baxter_sdk/scripts/run_teleop.sh --left --policy
+ros2 launch baxter_bringup robot.launch.py mode:=policy arm:=both
 scripts/run_inference --model <user>/<model>
 scripts/start
 ```
 
 `scripts/stop` holds the arms and `scripts/home` sends them home. Set `inference.arm` in `configs/baxter.yaml` to `both` (default), `left`, or `right` (or pass `--arm left|right|both` to `inference`).
 
-## Configs
+## Configuration
 
-| Robot | Config |
+| File | Purpose |
 |---|---|
-| Baxter (`arm: both` default, or `left` / `right`) | [configs/baxter.yaml](configs/baxter.yaml) |
+| [configs/baxter.yaml](configs/baxter.yaml) | Single-source robot config (`arm: both` default, or `left` / `right`; raw + `export_topic` cameras; policy presets) |
+| [training/offline.yaml](training/offline.yaml) | Offline training recipe (from scratch or fine-tuning) |
+| [training/live.yaml](training/live.yaml) | Live continual-correction training defaults |
+| [server.example.yaml](server.example.yaml) | Remote GPU serving and training host template (`server.yaml` gitignored) |
 
 ## License
 
