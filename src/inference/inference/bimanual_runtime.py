@@ -118,8 +118,7 @@ class BimanualRuntime:
         self.cuffs = {'left': False, 'right': False}  # squeezed and not steered: a correction that releases the run
         self._squeezed = {'left': False, 'right': False}
         self._steering = {'left': False, 'right': False}
-        # An arm's `offset` (m, base frame) shifts every plan point: the playback servo stops short of a goal the
-        # demonstrator reached by pressing (a brush on the table), so a goal set deeper presses harder.
+        # Optional arm `offset` (m, base frame) shifts every plan point along fixed coordinates.
         self.offsets = {}
         for name in self.cuffs:
             offset = np.asarray(cfg['arms'][name].get('offset', (0.0, 0.0, 0.0)), dtype=float)
