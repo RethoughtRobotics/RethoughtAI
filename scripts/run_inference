@@ -30,7 +30,7 @@
 set -eo pipefail
 cd "$(dirname "$0")/.."
 
-NAME="" STEP="" EPISODE="" CONFIG=configs/baxter.yaml DEVICE=cuda RESOLVE="" LIST="" CONFIG_GIVEN=""
+NAME="" STEP="" EPISODE="" CONFIG=configs/baxter.yaml DEVICE=cuda RESOLVE="" LIST=""
 SERVER="" SERVER_HOST="" SERVE_MODEL=""
 MODEL="" REVISION="" REPLAY="" NO_GRIPPER=""
 while (( $# )); do
@@ -43,7 +43,7 @@ while (( $# )); do
         --serve-model) SERVE_MODEL="$2"; shift ;;
         --list) LIST=1 ;;
         --episode) EPISODE="$2"; shift ;;
-        --config) CONFIG="$2"; CONFIG_GIVEN=1; shift ;;
+        --config) CONFIG="$2"; shift ;;
         --device) DEVICE="$2"; shift ;;
         --no-gripper) NO_GRIPPER=1 ;;
         -h|--help) sed -n '2,/^$/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
@@ -104,9 +104,6 @@ else
 fi
 [[ -n "$RESOLVE" ]] && { echo "$MODEL"; exit 0; }
 [[ -z "$SERVER" || -z "$REPLAY" ]] || { echo "--server takes no --replay" >&2; exit 2; }
-if [[ "$NAME" == *SweepTrash* && -z "$CONFIG_GIVEN" ]]; then
-    CONFIG=configs/baxter_bimanual.yaml
-fi
 export CONFIG
 if [[ -d "$EPISODE" ]]; then EPISODE_DIR="$(realpath "$EPISODE")"
 else EPISODE_DIR="recorder/data/CupToContainer/episode_$(printf %03d "$((10#${EPISODE:-4}))")"; fi

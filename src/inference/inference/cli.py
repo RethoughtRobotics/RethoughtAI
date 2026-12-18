@@ -16,18 +16,41 @@ def resolve_config(path: str) -> Path:
     raise click.BadParameter(f'Config not found: {path}')
 
 
+def resolve_arm(cfg: dict, arm: str | None = None) -> dict:
+    """Resolve `inference` config for `arm` ('left', 'right', or 'both')."""
+    selected = arm or cfg.get('arm', 'both')
+    if selected not in ('left', 'right', 'both'):
+        raise ValueError(f"inference.arm must be 'left', 'right', or 'both', got {selected!r}")
+    out = dict(cfg)
+    out['arm'] = selected
+    if selected != cfg.get('arm'):
+        out['chunk'] = f'/policy/{selected}/chunk'
+        out['engage'] = f'/policy/{selected}/engage'
+        out['engaged'] = f'/policy/{selected}/engaged'
+        if isinstance(out.get('episodes'), dict):
+            out['episodes'] = {**out['episodes'], 'topic': f'/policy/{selected}/episode'}
+    if selected in ('left', 'right'):
+        arm_cfg = (out.get('arms') or {}).get(selected, {})
+        for key in ('tcp', 'target', 'path', 'trigger', 'home', 'cuff', 'gripper', 'gripper_command'):
+            if key in arm_cfg and (key not in out or selected != cfg.get('arm')):
+                out[key] = arm_cfg[key]
+        out.setdefault('z', f'/policy/{selected}/z')
+    return out
+
+
 def policy_settings(cfg, model_cfg, label_lead=None):
     """Settings for the checkpoint's type and verified action layout, not its repository name.
     `label_lead`: the training dataset, if its labels already lead the TCP; then no run-time lead."""
     from inference.policies import action_layout
 
+    cfg = resolve_arm(cfg)
     layout = action_layout(model_cfg)
     kind = model_cfg['type']
     if layout == 'bimanual_absolute':
         if cfg.get('arm') != 'both' or set(cfg.get('arms', {})) != {'left', 'right'}:
             raise ValueError(
-                'bimanual absolute poses without grippers require arm: both, both arm '
-                'topics and a shared engage/stop gate; use configs/baxter_bimanual.yaml'
+                'bimanual absolute poses require arm: both, both arm '
+                'topics and a shared engage/stop gate; set inference.arm: both in configs/baxter.yaml'
             )
         topics = ('tcp', 'target', 'trigger', 'cuff', 'home')
         for name in ('left', 'right'):
@@ -120,20 +143,22 @@ def main():
 @main.command()
 @click.argument('model')
 @click.option('--config', default='baxter.yaml', show_default=True)
+@click.option('--arm', default=None, type=click.Choice(['left', 'right', 'both']), help='Override inference.arm')
 @click.option('--revision', default=None, help='Pinned Hub branch, tag or commit')
-def check(model, config, revision):
+def check(model, config, arm, revision):
     """Check deployment compatibility without loading weights, starting ROS or moving a robot."""
     from inference.policies import action_layout, chunk_length, model_config, trained_lead, trained_tasks
     from inference.runtime import check_merge
 
     full = yaml.safe_load(resolve_config(config).read_text())
+    cfg = resolve_arm(full['inference'], arm)
     model_cfg = model_config(model, revision)
     label_lead = trained_lead(model, revision)
     tasks = trained_tasks(model, revision)
     try:
-        settings = policy_settings(full['inference'], model_cfg, label_lead)
+        settings = policy_settings(cfg, model_cfg, label_lead)
         layout = action_layout(model_cfg)
-        task = deploy_task(full['inference'].get('task'), tasks)
+        task = deploy_task(cfg.get('task'), tasks)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     effective = {**model_cfg, **settings.get('overrides', {})}
@@ -148,7 +173,7 @@ def check(model, config, revision):
     if missing:
         raise click.ClickException(f'Missing camera topics: {", ".join(sorted(missing))}')
     click.echo(
-        f'Compatible: {model_cfg["type"]}, {layout} poses, arm {full["inference"]["arm"]}; '
+        f'Compatible: {model_cfg["type"]}, {layout} poses, arm {cfg["arm"]}; '
         f'{length} targets, predict every {every} frames, merge {settings["merge"]}; '
         + (
             f"no run-time lead: {label_lead}'s labels already lead"
@@ -158,7 +183,7 @@ def check(model, config, revision):
         + f', gripper lead {settings["merge"].get("gripper_lead") or 0} s; task {task!r}'
         + ('' if tasks else " (configured: the training dataset's tasks are unreadable)")
     )
-    warning = check_merge(settings['merge'], length, every, full['inference']['fps'])
+    warning = check_merge(settings['merge'], length, every, cfg['fps'])
     if warning:
         click.echo(f'Warning: {warning}')
 
@@ -166,6 +191,7 @@ def check(model, config, revision):
 @main.command()
 @click.argument('config')
 @click.option('--model', required=True, help='LeRobot checkpoint: Hub repo (user/name) or local directory')
+@click.option('--arm', default=None, type=click.Choice(['left', 'right', 'both']), help='Override inference.arm')
 @click.option('--device', default='cuda', show_default=True)
 @click.option('--revision', default=None, help='Hub branch, tag or commit of --model (e.g. step-005000)')
 @click.option(
@@ -179,6 +205,7 @@ def check(model, config, revision):
 def serve(
     config,
     model,
+    arm,
     device,
     revision,
     episode,
@@ -187,17 +214,13 @@ def serve(
     """Run a policy on the robot's topics, publishing its action chunks for `run`.
 
     \b
-    With --replay (a two-arm config), a kinesthetic recording is served in the network's place, with
-    --model's chunk length, replanning interval and merge: everything after the chunk topic is the
-    chain the checkpoint runs through.
-
-    \b
     Examples:
       inference serve baxter.yaml --model <user>/<checkpoint_repo>
-      inference serve baxter_bimanual.yaml --model models/<checkpoint> --replay data/bags/<demo>
+      inference serve baxter.yaml --arm left --model <user>/<checkpoint_repo>
+      inference serve baxter.yaml --model models/<checkpoint> --replay data/bags/<demo>
     """
     full = yaml.safe_load(resolve_config(config).read_text())
-    cfg = full['inference']
+    cfg = resolve_arm(full['inference'], arm)
     if episode and cfg.get('arm') != 'both':
         raise click.UsageError('serve --replay is for two-arm configs; one arm: inference run --replay')
 
@@ -308,9 +331,10 @@ def serve(
     help='With --start-at: the paused `ros2 bag play` node (e.g. /rosbag2_player) to seek to the '
     "episode's start and resume once the arm is there",
 )
+@click.option('--arm', default=None, type=click.Choice(['left', 'right', 'both']), help='Override inference.arm')
 @click.option('--revision', default=None, help='Hub branch, tag or commit of --model (e.g. step-005000)')
 @click.option('--bag', is_flag=True, default=False, help='Record a bag of all topics during the run')
-def run(config, episode, model, start_at, player, revision, bag):
+def run(config, episode, model, start_at, player, arm, revision, bag):
     """Run a policy on the robot, through its teleop (the config's `inference:` section).
 
     \b
@@ -328,7 +352,7 @@ def run(config, episode, model, start_at, player, revision, bag):
         raise click.UsageError('give --replay, --model, or both')
     if start_at and not model or player and not start_at:
         raise click.UsageError('--start-at needs --model, --player needs --start-at')
-    cfg = yaml.safe_load(resolve_config(config).read_text())['inference']
+    cfg = resolve_arm(yaml.safe_load(resolve_config(config).read_text())['inference'], arm)
 
     from adapter.labels import load_episode
     from inference.runtime import Runtime, check_merge

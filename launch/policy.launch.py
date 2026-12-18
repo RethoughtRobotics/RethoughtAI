@@ -2,7 +2,7 @@
 
   ros2 launch launch/policy.launch.py model:=models/multi_task_dit_task/step-050000
   ros2 launch launch/policy.launch.py model:=... episode:=recorder/data/task/episode_004
-  ros2 launch launch/policy.launch.py model:=... config:=configs/baxter_bimanual.yaml replay:=data/bags/<demo>
+  ros2 launch launch/policy.launch.py model:=... config:=configs/baxter.yaml replay:=data/bags/<demo>
 
 With `episode` (a shadow rollout), the policy watches that episode's recorded cameras: the arm
 first moves to the episode's start pose, then the bag plays from its first step.

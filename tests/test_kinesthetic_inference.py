@@ -28,8 +28,10 @@ def config(state=15, action=8):
 
 
 def settings():
+    from inference.cli import resolve_arm
+
     path = Path(__file__).resolve().parents[1] / 'configs/baxter.yaml'
-    return yaml.safe_load(path.read_text())['inference']
+    return resolve_arm(yaml.safe_load(path.read_text())['inference'], 'left')
 
 
 def test_absolute_dit_has_separate_schedule_and_full_latency_coverage():
@@ -102,7 +104,7 @@ def test_state_ablation_feeds_the_trained_dims(dims):
 
 
 def bimanual_settings():
-    path = Path(__file__).resolve().parents[1] / 'configs/baxter_bimanual.yaml'
+    path = Path(__file__).resolve().parents[1] / 'configs/baxter.yaml'
     return yaml.safe_load(path.read_text())['inference']
 
 
@@ -128,7 +130,7 @@ def test_single_arm_model_cannot_run_on_bimanual_config():
 
 
 def test_sweeptrash_is_rejected_before_a_single_arm_runtime_can_start():
-    with pytest.raises(ValueError, match='bimanual absolute poses without grippers'):
+    with pytest.raises(ValueError, match='bimanual absolute poses'):
         policy_settings(settings(), config(28, 14))
 
 
@@ -164,13 +166,12 @@ def test_no_motion_check_reports_supported_and_rejects_bimanual(tmp_path):
     cfg_path = Path(__file__).resolve().parents[1] / 'configs/baxter.yaml'
     runner = CliRunner()
     (model / 'config.json').write_text(json.dumps(config()))
-    result = runner.invoke(main, ['check', str(model), '--config', str(cfg_path)])
+    result = runner.invoke(main, ['check', str(model), '--config', str(cfg_path), '--arm', 'left'])
     assert result.exit_code == 0, result.output
     assert '31 targets, predict every 4' in result.output and 'pose lead 0 s, gripper lead 0 s' in result.output
     (model / 'config.json').write_text(json.dumps(config(28, 14)))
-    result = runner.invoke(main, ['check', str(model), '--config', str(cfg_path)])
+    result = runner.invoke(main, ['check', str(model), '--config', str(cfg_path), '--arm', 'left'])
     assert result.exit_code != 0 and 'bimanual' in result.output
-    cfg_path = cfg_path.with_name('baxter_bimanual.yaml')
     result = runner.invoke(main, ['check', str(model), '--config', str(cfg_path)])
     assert result.exit_code == 0, result.output
     assert 'bimanual_absolute poses, arm both' in result.output
