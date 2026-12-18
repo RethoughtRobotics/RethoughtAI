@@ -1,4 +1,4 @@
-"""Live correction training GUI (`scripts/live_train`)."""
+"""Live correction training utility (`scripts/live_train`)."""
 
 import importlib.util
 import io
@@ -35,32 +35,23 @@ RATES = {'joint states': '/robot/joint_states', **CAMERAS}
 NAVIGATOR = '/robot/navigators/left_navigator/state'
 RIGHT_LIGHTS = ('right_inner_light', 'right_outer_light')
 LIGHT = 'left_outer_light'
-ENGAGED = '/policy/both/engaged'
-ENGAGE = '/policy/both/engage'
-MODEL_TOPIC = '/live/model'
-MODE_TOPIC = '/live/mode'
-RECORDING = '/recorder/recording'
+ENGAGED, ENGAGE = '/policy/both/engaged', '/policy/both/engage'
+MODEL_TOPIC, MODE_TOPIC, RECORDING = '/live/model', '/live/mode', '/recorder/recording'
 HOME = '/vive/right/b_button'
 
-PRESS_GAP = 0.3
-UPLOAD_KBPS = 1500
-SERVER_LOAD = 180.0
-STALE = 10.0
-RESET = 'live_reset'
-SESSION = 'session.json'
+PRESS_GAP, UPLOAD_KBPS, SERVER_LOAD, STALE = 0.3, 1500, 180.0, 10.0
+RESET, SESSION = 'live_reset', 'session.json'
 
 THUMB = 240
-FONT = ('DejaVu Sans', 9)
-BOLD = ('DejaVu Sans', 9, 'bold')
-MONO = ('DejaVu Sans Mono', 9)
+FONT, BOLD, MONO = ('DejaVu Sans', 9), ('DejaVu Sans', 9, 'bold'), ('DejaVu Sans Mono', 9)
 WINDOW, PANEL, LINE, DIM, ACCENT = '#efefef', '#ffffff', '#b0b0b0', '#5a5a5a', '#0078d7'
 
 
 def run_py():
     spec = importlib.util.spec_from_file_location('run_py', AI / 'training' / 'run.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _proc_running(pattern: str) -> bool:
@@ -105,8 +96,7 @@ class Selector:
     """Model selector driven by the left navigator wheel, OK, and Back buttons."""
 
     def __init__(self):
-        self.choice = None
-        self.serving = self.previous = self.wheel = None
+        self.choice = self.serving = self.previous = self.wheel = None
 
     def picked(self, n):
         return min(self.choice, n) if self.choice else n
@@ -150,13 +140,9 @@ class Robot:
         from std_srvs.srv import SetBool
 
         self.Command, self.String, self.SetBool = DigitalOutputCommand, String, SetBool
-        self.events = []
-        self.engaged = False
-        self.recording = False
+        self.events, self.engaged, self.recording = [], False, False
         self._pressed, self._last_press = [False, False, False], 0.0
-        self.frames = {}
-        self.stamps = {t: [] for t in RATES.values()}
-        self.models_announced = set()
+        self.frames, self.stamps, self.models_announced = {}, {t: [] for t in RATES.values()}, set()
 
         rclpy.init()
         node = rclpy.create_node('live_train_window')
@@ -233,27 +219,24 @@ class Trainer:
 
     def __init__(self, cfg, run):
         target = cfg.get('trainer_on')
-        use_local = target == 'local' or (not target and not (AI / 'server.yaml').exists())
-        if use_local:
-            self.is_local = True
-            self.host, self.name = None, 'local'
+        if target == 'local' or (not target and not (AI / 'server.yaml').exists()):
+            self.is_local, self.host, self.name = True, None, 'local'
             self.root = str((AI / cfg['root'] / 'runs').resolve())
         else:
             mod = run_py()
             try:
-                srv = mod.server(None if not target else target)
+                srv = mod.server(target or None)
             except SystemExit:
                 srv = mod.server(None)
-            self.is_local = False
-            self.host, self.name = srv['host'], srv['host'].split('.')[0]
-            self.root = srv['root']
+            self.is_local, self.host, self.name, self.root = False, srv['host'], srv['host'].split('.')[0], srv['root']
         self.use(run)
         threading.Thread(target=self._poll, daemon=True).start()
 
     def exec(self, command: str, **kwargs):
-        if self.is_local:
-            return subprocess.run(['bash', '-c', command], **kwargs)
-        return subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', self.host, command], **kwargs)
+        prefix = (
+            ['bash', '-c'] if self.is_local else ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', self.host]
+        )
+        return subprocess.run([*prefix, command], **kwargs)
 
     def sync(self, src: str, dst: str, *, to_trainer: bool = True, exclude: str | None = None):
         cmd = ['rsync', '-a']
@@ -264,21 +247,15 @@ class Trainer:
         if self.is_local:
             Path(dst).mkdir(parents=True, exist_ok=True)
             cmd += [src, dst]
-        elif to_trainer:
-            cmd += [src, f'{self.host}:{dst}']
         else:
-            cmd += [f'{self.host}:{src}', dst]
+            cmd += [src, f'{self.host}:{dst}'] if to_trainer else [f'{self.host}:{src}', dst]
         subprocess.run(cmd, check=True, capture_output=True)
 
     def use(self, run):
         self.run = run
-        self.run_dir = (
-            f'{self.root}/runs/{run}' if run and not self.is_local else (f'{self.root}/{run}' if run else None)
-        )
+        self.run_dir = f'{self.root}/{run}' if (run and self.is_local) else (f'{self.root}/runs/{run}' if run else None)
         self.live = f'{self.run_dir}/live' if run else None
-        self.starting = None
-        self.status, self.models, self.gpu, self.error = None, [], '', None
-        self.history = []
+        self.starting, self.status, self.models, self.gpu, self.error, self.history = None, None, [], '', None, []
 
     def _poll(self):
         while True:
@@ -301,18 +278,16 @@ class Trainer:
             return
         cmd = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
-            f'echo ===; {gpu_cmd}; '
-            f'echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
+            f'echo ===; {gpu_cmd}; echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
         )
         try:
             run = self.run
             res = self.exec(cmd, capture_output=True, text=True, timeout=20)
             if res.returncode:
                 raise RuntimeError(res.stderr.strip() or f'exit {res.returncode}')
-            out = res.stdout
             if run != self.run:
                 return
-            status, models, gpu, log = out.split('===')
+            status, models, gpu, log = res.stdout.split('===')
             self.starting = log.strip().split(' INFO ')[-1] or 'job not started'
             self.gpu, self.error = gpu.strip(), None
             if not status.strip():
@@ -327,11 +302,10 @@ class Trainer:
 
 
 class Sender:
-    """Syncs finished episode shards (with done.json last) to the trainer inbox."""
+    """Syncs finished episode shards (done.json last) to the trainer inbox."""
 
     def __init__(self, session, trainer):
-        self.trainer = trainer
-        self.sent, self.last, self.error = [], None, None
+        self.trainer, self.sent, self.last, self.error = trainer, [], None, None
         self.use(session)
         threading.Thread(target=self._send, daemon=True).start()
 
@@ -344,14 +318,6 @@ class Sender:
     def name(self, kind, episode):
         return f'{self.session}_{episode}' if kind == 'demo' else f'{self.session}_{episode.replace("_", "_rollout_")}'
 
-    def _finished(self):
-        return {
-            (kind, d)
-            for kind, root in (('demo', self.shards), ('rollout', self.rollout_shards))
-            for d in root.glob('*/')
-            if (d / 'done.json').exists()
-        }
-
     def _send(self):
         sent_to = None
         while True:
@@ -361,7 +327,13 @@ class Sender:
             if self.trainer.run != sent_to:
                 self.sent, sent_to = [], self.trainer.run
             have = {e['name'] for e in (self.trainer.status or {}).get('episodes', [])}
-            for kind, src in sorted(self._finished(), key=lambda x: str(x[1])):
+            finished = [
+                (k, d)
+                for k, root in (('demo', self.shards), ('rollout', self.rollout_shards))
+                for d in root.glob('*/')
+                if (d / 'done.json').exists()
+            ]
+            for kind, src in sorted(finished, key=lambda x: str(x[1])):
                 sent = self.name(kind, src.name)
                 if sent in self.sent or sent in have:
                     continue
@@ -377,8 +349,9 @@ class Sender:
 
 
 def saved_sessions():
-    files = sorted((AI / 'recorder' / 'data').glob(f'*/{SESSION}'), key=lambda f: -f.stat().st_mtime)
-    return [f.parent.name for f in files]
+    return [
+        f.parent.name for f in sorted((AI / 'recorder' / 'data').glob(f'*/{SESSION}'), key=lambda f: -f.stat().st_mtime)
+    ]
 
 
 def read_session(name):
@@ -403,9 +376,9 @@ def theme(root):
     root.configure(bg=WINDOW)
     root.option_add('*tearOff', False)
     root.option_add('*Font', FONT)
-    style = ttk.Style(root)
-    style.theme_use('clam')
-    style.configure(
+    s = ttk.Style(root)
+    s.theme_use('clam')
+    s.configure(
         '.',
         background=WINDOW,
         foreground='black',
@@ -413,44 +386,38 @@ def theme(root):
         bordercolor=LINE,
         lightcolor=WINDOW,
         darkcolor=LINE,
-        troughcolor='#e6e6e6',
         selectbackground=ACCENT,
         selectforeground='white',
-        focuscolor=ACCENT,
     )
-    style.configure('TButton', padding=(6, 1), background='#e4e4e4', bordercolor='#adadad')
-    style.map('TButton', background=[('pressed', '#cce4f7'), ('active', '#e5f1fb')], bordercolor=[('active', ACCENT)])
-    style.configure('TLabelframe', bordercolor='#c4c4c4', relief='groove', padding=3)
-    style.configure('TLabelframe.Label', font=BOLD)
-    style.configure('Treeview', background=PANEL, fieldbackground=PANEL, rowheight=18, bordercolor=LINE, font=MONO)
-    style.configure('Treeview.Heading', background='#e8e8e8', relief='flat', padding=(4, 1), font=FONT)
-    style.map('Treeview', background=[('selected', ACCENT)], foreground=[('selected', 'white')])
-    style.configure('Info.TFrame', background='#fff4ce')
-    style.configure('Info.TLabel', background='#fff4ce')
-    style.configure('TCombobox', fieldbackground=PANEL, padding=1)
+    s.configure('TButton', padding=(6, 1), background='#e4e4e4', bordercolor='#adadad')
+    s.map('TButton', background=[('pressed', '#cce4f7'), ('active', '#e5f1fb')], bordercolor=[('active', ACCENT)])
+    s.configure('TLabelframe', bordercolor='#c4c4c4', relief='groove', padding=3)
+    s.configure('TLabelframe.Label', font=BOLD)
+    s.configure('Treeview', background=PANEL, fieldbackground=PANEL, rowheight=18, bordercolor=LINE, font=MONO)
+    s.configure('Treeview.Heading', background='#e8e8e8', relief='flat', padding=(4, 1), font=FONT)
+    s.map('Treeview', background=[('selected', ACCENT)], foreground=[('selected', 'white')])
+    s.configure('Info.TFrame', background='#fff4ce')
+    s.configure('Info.TLabel', background='#fff4ce')
+    s.configure('TCombobox', fieldbackground=PANEL, padding=1)
 
 
 def tip(widget, text: str) -> None:
-    """Classic hover tooltip with a short delay."""
-    state = {'job': None, 'win': None}
+    st = {'job': None, 'win': None}
 
     def hide(_=None):
-        if state['job'] is not None:
-            widget.after_cancel(state['job'])
-            state['job'] = None
-        if state['win'] is not None:
-            state['win'].destroy()
-            state['win'] = None
+        if st['job']:
+            widget.after_cancel(st['job'])
+        if st['win']:
+            st['win'].destroy()
+        st['job'] = st['win'] = None
 
     def show():
-        state['job'] = None
-        if state['win'] is not None:
-            return
-        win = state['win'] = tk.Toplevel(widget)
-        win.wm_overrideredirect(True)
-        win.wm_geometry(f'+{widget.winfo_pointerx() + 12}+{widget.winfo_pointery() + 18}')
+        st['job'] = None
+        w = st['win'] = tk.Toplevel(widget)
+        w.wm_overrideredirect(True)
+        w.wm_geometry(f'+{widget.winfo_pointerx() + 12}+{widget.winfo_pointery() + 18}')
         tk.Label(
-            win,
+            w,
             text=text,
             font=FONT,
             bg='#ffffe1',
@@ -463,11 +430,7 @@ def tip(widget, text: str) -> None:
             justify='left',
         ).pack()
 
-    def enter(_):
-        hide()
-        state['job'] = widget.after(350, show)
-
-    widget.bind('<Enter>', enter, add='+')
+    widget.bind('<Enter>', lambda _: (hide(), st.__setitem__('job', widget.after(350, show))), add='+')
     widget.bind('<Leave>', hide, add='+')
     widget.bind('<ButtonPress>', hide, add='+')
 
@@ -485,11 +448,7 @@ class App:
         self.trainer = Trainer(cfg, read_session(session).get('trainer_run'))
         self.sender = Sender(session, self.trainer)
         self.selector, self.loading, self.swapping, self.note = Selector(), None, None, ''
-        self.server_up = False
-        self._session_gen = 0
-        self.mode = 'hand'
-        self._asked = 0.0
-        self.held_off = False
+        self.server_up, self._session_gen, self.mode, self._asked, self.held_off = False, 0, 'hand', 0.0, False
         self._mode_shown = self._right = self._light = self._screen = None
         self.load_started, self.load_seconds = 0.0, 25.0
 
@@ -497,56 +456,52 @@ class App:
         root.geometry('1280x820')
         root.protocol('WM_DELETE_WINDOW', self.close)
         theme(root)
-        root.bind('<Control-o>', lambda _: self.open_sessions())
-        root.bind('<Control-s>', lambda _: self.switch())
-        root.bind('<F5>', lambda _: self.start())
-        root.bind('<Shift-F5>', lambda _: self.stop())
+        for key, fn in (
+            ('<Control-o>', self.open_sessions),
+            ('<Control-s>', self.switch),
+            ('<F5>', self.start),
+            ('<Shift-F5>', self.stop),
+        ):
+            root.bind(key, lambda _, f=fn: f())
 
         bar = ttk.Frame(root, padding=(4, 3))
         bar.pack(fill='x')
         ttk.Label(bar, text='Session:').pack(side='left')
-        self.session = tk.StringVar(value=session)
-        self.model_name = session_model(session)
+        self.session, self.model_name = tk.StringVar(value=session), session_model(session)
         self.picker = ttk.Combobox(bar, textvariable=self.session, width=28, values=saved_sessions())
-        self.picker.pack(side='left', padx=(4, 4))
+        self.picker.pack(side='left', padx=4)
         tip(self.picker, 'Active task/session name. Type a new name or pick a saved session.')
-        b_switch = ttk.Button(bar, text='Switch', command=self.switch)
-        b_switch.pack(side='left')
-        tip(b_switch, 'Save the current session and switch to the selected/typed session (Ctrl+S).')
-        b_open = ttk.Button(bar, text='Open...', command=self.open_sessions)
-        b_open.pack(side='left', padx=(3, 0))
-        tip(b_open, 'Browse saved sessions to resume or review read-only (Ctrl+O).')
+
+        def btn(label, cmd, help_text, pad=(0, 0)):
+            b = ttk.Button(bar, text=label, command=cmd)
+            b.pack(side='left', padx=pad)
+            tip(b, help_text)
+
+        btn('Switch', self.switch, 'Save the current session and switch to the selected/typed session (Ctrl+S).')
+        btn('Open...', self.open_sessions, 'Browse saved sessions to resume or review read-only (Ctrl+O).', (3, 0))
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=6)
-        b_start = ttk.Button(bar, text='Start session', command=self.start)
-        b_start.pack(side='left')
-        tip(b_start, 'Start or refresh recording for the active session and update the robot head display (F5).')
-        b_stop = ttk.Button(bar, text='Stop', command=self.stop)
-        b_stop.pack(side='left', padx=(3, 0))
-        tip(b_stop, 'Release and stop the currently served policy (Shift+F5).')
+        btn(
+            'Start session',
+            self.start,
+            'Start or refresh recording for the active session and update the robot display (F5).',
+        )
+        btn('Stop', self.stop, 'Release and stop the currently served policy (Shift+F5).', (3, 0))
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=6)
-        b_train = ttk.Button(bar, text='Train', command=self.start_trainer)
-        b_train.pack(side='left')
-        tip(b_train, 'Start a live training run for this session (local GPU or configured server.yaml).')
-        b_reset = ttk.Button(bar, text='Reset', command=self.reset)
-        b_reset.pack(side='left', padx=(3, 0))
-        tip(b_reset, 'Reset model weights to untrained and archive current episodes aside.')
+        btn('Train', self.start_trainer, 'Start a live training run (local GPU or configured server.yaml).')
+        btn('Reset', self.reset, 'Reset model weights to untrained and archive current episodes aside.', (3, 0))
         ttk.Label(bar, text='Min eps:').pack(side='left', padx=(6, 2))
-        default_min = int(cfg.get('trainer_set', {}).get('train.live_min_episodes', 10))
-        self.min_episodes = tk.IntVar(value=default_min)
+        self.min_episodes = tk.IntVar(value=int(cfg.get('trainer_set', {}).get('train.live_min_episodes', 10)))
         spin = ttk.Spinbox(
             bar, from_=1, to=100, width=3, textvariable=self.min_episodes, command=self._push_min_episodes
         )
         spin.pack(side='left')
-        spin.bind('<Return>', lambda _: self._push_min_episodes())
-        spin.bind('<FocusOut>', lambda _: self._push_min_episodes())
+        for ev in ('<Return>', '<FocusOut>'):
+            spin.bind(ev, lambda _: self._push_min_episodes())
         tip(spin, 'Minimum episodes required before live training begins (editable while waiting).')
         self.fresh = tk.BooleanVar(value=False)
-        chk_new = ttk.Checkbutton(bar, text='New model', variable=self.fresh)
-        chk_new.pack(side='left', padx=(6, 0))
-        tip(
-            chk_new,
-            'When switching to a new session name: start an untrained model instead of continuing the current one.',
-        )
+        chk = ttk.Checkbutton(bar, text='New model', variable=self.fresh)
+        chk.pack(side='left', padx=(6, 0))
+        tip(chk, 'When switching to a new session: start an untrained model instead of continuing the current one.')
         ttk.Separator(root).pack(fill='x')
 
         status = ttk.Frame(root)
@@ -563,7 +518,6 @@ class App:
 
         body = self.tables = ttk.PanedWindow(root, orient='vertical')
         body.pack(fill='both', expand=True, padx=4, pady=4)
-
         top = ttk.PanedWindow(body, orient='horizontal')
         body.add(top, weight=0)
         cams = ttk.LabelFrame(top, text='Cameras')
@@ -571,9 +525,9 @@ class App:
         self.thumbs = {}
         for i, (name, topic) in enumerate(CAMERAS.items()):
             ttk.Label(cams, text=name, foreground=DIM).grid(row=0, column=i, padx=3, sticky='sw')
-            image = tk.Label(cams, bg='black', width=THUMB // 8, height=8, relief='sunken', bd=1)
-            image.grid(row=1, column=i, padx=3, pady=(0, 3), sticky='n')
-            self.thumbs[topic] = image
+            img = tk.Label(cams, bg='black', width=THUMB // 8, height=8, relief='sunken', bd=1)
+            img.grid(row=1, column=i, padx=3, pady=(0, 3), sticky='n')
+            self.thumbs[topic] = img
         self.episode = EpisodePanel(cams, cams, self.thumbs, THUMB, 'Cameras', BOLD, DIM)
         self.episode.frame.grid(row=0, column=len(CAMERAS), rowspan=2, sticky='nsew')
         cams.columnconfigure(len(CAMERAS), weight=1)
@@ -594,12 +548,9 @@ class App:
         )
         self.models = self.table(tables, 'Models', ('#', 'episodes', 'loss', 'step'), (36, 72, 76, 72))
         self.processes = self.table(tables, 'Processes', ('where', 'what', 'state', 'rate'), (68, 120, 115, 76))
-        tip(self.episodes, 'Recorded demos and rollouts for this session. Click a saved row to play back in Cameras.')
+        tip(self.episodes, 'Recorded demos and rollouts. Click a saved row to play back in Cameras.')
         tip(self.models, 'Exported model checkpoints produced during live training.')
-        tip(
-            self.processes,
-            'Live status and rates for robot topics, recorder, policy, cameras, trainer, and shard sender.',
-        )
+        tip(self.processes, 'Live status and rates for robot topics, recorder, policy, cameras, trainer, and sender.')
         self.episodes.bind('<<TreeviewSelect>>', lambda _: self.pick_episode())
 
         plots = ttk.LabelFrame(body, text='Training')
@@ -611,7 +562,7 @@ class App:
         self.canvas.get_tk_widget().pack(fill='both', expand=True)
         tip(
             self.canvas.get_tk_widget(),
-            'Loss (dashed: episode ingested, dot: model saved), learning rate, and human correction frames per episode.',
+            'Loss (dashed: episode ingested, dot: model saved), LR, and human correction frames per episode.',
         )
 
         self.refresh()
@@ -646,8 +597,7 @@ class App:
         number, recorded, kind, result, length, training = map(
             str, self.episodes.item(self.episodes.selection()[0], 'values')
         )
-        name = self.reviewing or self.sender.session
-        session = AI / 'recorder' / 'data' / name
+        session = AI / 'recorder' / 'data' / (self.reviewing or self.sender.session)
         folder = (session if kind == 'demo' else session / 'rollouts') / f'episode_{number}'
         trained = {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}.get(
             self.sender.name(kind, folder.name)
@@ -688,67 +638,55 @@ class App:
         self._session_gen += 1
         self.robot.engage(False)
         if self.server_up or self.selector.serving:
-            teardown = 'source launch/env.sh; scripts/stop; tmux kill-session -t rai_inference'
-            if not self.trainer.is_local:
-                teardown += '; scripts/server down'
+            teardown = 'source launch/env.sh; scripts/stop; tmux kill-session -t rai_inference' + (
+                '' if self.trainer.is_local else '; scripts/server down'
+            )
             subprocess.run(['bash', '-c', teardown], cwd=AI, env=self._server_env(), capture_output=True, timeout=60)
         self.selector, self.loading, self.swapping, self.note = Selector(), None, None, ''
-        self.server_up = False
-        self.mode = 'hand'
+        self.server_up, self.mode, self._mode_shown, self._screen = False, 'hand', 'hand', 'No model yet'
         self.robot.show_mode('hand')
-        self._mode_shown = 'hand'
         self.robot.show_model('No model yet')
-        self._screen = 'No model yet'
 
     def stop_session_recorder(self):
-        self.session_recorder.stop()
-        self.demo_exporter.stop()
-        self.rollout_exporter.stop()
+        for proc in (self.session_recorder, self.demo_exporter, self.rollout_exporter):
+            proc.stop()
 
     def start_session_recorder(self, name: str):
         self.stop_session_recorder()
-        if self.others_recording():
+        if _proc_running('record record '):
             return
-        venv_bin = Path(sys.executable).parent
-        record_bin, adapt_bin = venv_bin / 'record', venv_bin / 'adapt'
-        serve_cfg = self.cfg['serve_config']
-        data_dir = AI / 'recorder' / 'data' / name
-        rollout_dir = data_dir / 'rollouts'
-        datasets_dir = AI / 'recorder' / 'data' / 'datasets'
+        venv_bin, serve_cfg = Path(sys.executable).parent, self.cfg['serve_config']
+        data_dir, rollout_dir, datasets_dir = (
+            AI / 'recorder' / 'data' / name,
+            AI / 'recorder' / 'data' / name / 'rollouts',
+            AI / 'recorder' / 'data' / 'datasets',
+        )
         for d in (data_dir, rollout_dir, datasets_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.session_recorder.log = self.run / 'logs' / 'episode_recorder.log'
         self.session_recorder.start(
-            f'exec {shlex.quote(str(record_bin))} record {shlex.quote(Path(serve_cfg).name)} '
-            f'--session {shlex.quote(name)} --no-viz'
+            f'exec {shlex.quote(str(venv_bin / "record"))} record {shlex.quote(Path(serve_cfg).name)} --session {shlex.quote(name)} --no-viz'
         )
         task = name.replace('_', ' ')
-        dataset = f'{name}_measured_lead6_inpainted'
-        rollouts = f'{name}_rollouts_measured_lead6_inpainted'
-        self.demo_exporter.log = datasets_dir / f'{dataset}.export.log'
-        self.demo_exporter.start(
-            f'exec {shlex.quote(str(adapt_bin))} lerobot {shlex.quote(str(data_dir))} '
-            f'--config {shlex.quote(serve_cfg)} --labels measured --lead 6 --gripper '
-            f'--task {shlex.quote(task)} --repo-id {shlex.quote(f"local/{dataset}")} '
-            f'--output {shlex.quote(str(datasets_dir / dataset))} --watch'
-        )
-        self.rollout_exporter.log = datasets_dir / f'{rollouts}.export.log'
-        self.rollout_exporter.start(
-            f'exec {shlex.quote(str(adapt_bin))} lerobot {shlex.quote(str(rollout_dir))} '
-            f'--config {shlex.quote(serve_cfg)} --labels measured --lead 6 --gripper --intervention '
-            f'--task {shlex.quote(task)} --repo-id {shlex.quote(f"local/{rollouts}")} '
-            f'--output {shlex.quote(str(datasets_dir / rollouts))} --watch'
-        )
+        for proc, src, ds, extra in (
+            (self.demo_exporter, data_dir, f'{name}_measured_lead6_inpainted', ''),
+            (self.rollout_exporter, rollout_dir, f'{name}_rollouts_measured_lead6_inpainted', ' --intervention'),
+        ):
+            proc.log = datasets_dir / f'{ds}.export.log'
+            proc.start(
+                f'exec {shlex.quote(str(venv_bin / "adapt"))} lerobot {shlex.quote(str(src))} '
+                f'--config {shlex.quote(serve_cfg)} --labels measured --lead 6 --gripper{extra} '
+                f'--task {shlex.quote(task)} --repo-id {shlex.quote(f"local/{ds}")} --output {shlex.quote(str(datasets_dir / ds))} --watch'
+            )
 
     def _set_status(self):
         name = self.sender.session
-        if self.session_recorder.running:
-            text = f'session: {name} (record mode)'
-        elif self.others_recording():
-            text = f'session: {name} (external recorder)'
-        else:
-            text = f'session: {name}'
-        self.status_label.config(text=text)
+        suffix = (
+            ' (record mode)'
+            if self.session_recorder.running
+            else (' (external recorder)' if _proc_running('record record ') else '')
+        )
+        self.status_label.config(text=f'session: {name}{suffix}')
 
     def use_session(self):
         name = self.sender.session if self.session.get() == '' else self.session.get().strip().replace(' ', '_')
@@ -762,8 +700,7 @@ class App:
 
     def reset(self):
         if self.robot.recording:
-            messagebox.showinfo('Reset model', 'Stop the active recording first.')
-            return
+            return messagebox.showinfo('Reset model', 'Stop the active recording first.')
         if not messagebox.askyesno('Reset model', 'Reset model to untrained weights? Previous episodes are archived.'):
             return
         tr = self.trainer
@@ -771,8 +708,7 @@ class App:
             threading.Thread(
                 target=lambda: tr.exec(f'touch {tr.live}/reset', capture_output=True, timeout=15), daemon=True
             ).start()
-        session = AI / 'recorder' / 'data' / self.session.get()
-        stamp = time.strftime('%Y%m%d_%H%M%S')
+        session, stamp = AI / 'recorder' / 'data' / self.session.get(), time.strftime('%Y%m%d_%H%M%S')
         for folder in (session, session / 'rollouts', self.sender.shards, self.sender.rollout_shards):
             moved = list(folder.glob('episode_*'))
             if moved:
@@ -780,7 +716,6 @@ class App:
                 aside.mkdir(exist_ok=True)
                 for d in moved:
                     d.rename(aside / d.name)
-        for folder in (session, session / 'rollouts'):
             if (folder / 'discarded.log').exists():
                 (folder / f'before_{stamp}').mkdir(exist_ok=True)
                 (folder / 'discarded.log').rename(folder / f'before_{stamp}' / 'discarded.log')
@@ -818,8 +753,6 @@ class App:
         run = f'live_{self.sender.session.lower()}_{datetime.now():%Y%m%d_%H%M}'
         values = {k: v if isinstance(v, str) else json.dumps(v) for k, v in self.cfg['trainer_set'].items()}
         values['train.live_min_episodes'] = str(self._min_eps())
-        log = self.run / 'logs' / f'{run}.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
         runs = AI / 'recorder' / 'data' / self.sender.session / 'trainer_runs'
         runs.mkdir(parents=True, exist_ok=True)
         self.stop_policy()
@@ -828,35 +761,35 @@ class App:
         if self.trainer.is_local:
             run_dir = Path(self.trainer.root) / run
             (run_dir / 'live').mkdir(parents=True, exist_ok=True)
-            recipe = yaml.safe_load((AI / self.cfg['trainer_recipe']).read_text())
-            train_cfg = dict(recipe.get('train', {}))
+            train_cfg = dict(yaml.safe_load((AI / self.cfg['trainer_recipe']).read_text()).get('train', {}))
             for k, v in values.items():
                 if k.startswith('train.'):
                     raw = yaml.safe_load(v) if isinstance(v, str) else v
                     train_cfg[k.removeprefix('train.')] = (
                         raw.replace('$RUN_DIR', str(run_dir)) if isinstance(raw, str) else raw
                     )
-            command = [sys.executable, '-m', 'training.train', '--output_dir', str(run_dir / 'output')]
+            cmd = [sys.executable, '-m', 'training.train', '--output_dir', str(run_dir / 'output')]
             for key, val in train_cfg.items():
-                if val is None or val is False:
-                    continue
                 if val is True:
-                    command.append(f'--{key}')
-                elif isinstance(val, list):
-                    if val:
-                        command += [f'--{key}', *map(str, val)]
-                else:
-                    command += [f'--{key}', str(val)]
+                    cmd.append(f'--{key}')
+                elif isinstance(val, list) and val:
+                    cmd += [f'--{key}', *map(str, val)]
+                elif val not in (None, False, []):
+                    cmd += [f'--{key}', str(val)]
             (runs / f'{run}.yaml').write_text(
-                yaml.safe_dump({'command': command, 'started': datetime.now().isoformat(timespec='seconds')})
+                yaml.safe_dump({'command': cmd, 'started': datetime.now().isoformat(timespec='seconds')})
             )
 
             def _launch_local():
                 self.trainer.exec('pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 2', capture_output=True)
-                env = {**os.environ, 'CUDA_VISIBLE_DEVICES': str(self.cfg['trainer_gpu'])}
                 with open(run_dir / 'job.log', 'wb') as out:
                     subprocess.Popen(
-                        command, cwd=AI, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+                        cmd,
+                        cwd=AI,
+                        env={**os.environ, 'CUDA_VISIBLE_DEVICES': str(self.cfg['trainer_gpu'])},
+                        stdout=out,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
                     )
                 self.note = ''
                 self.trainer.use(run)
@@ -867,7 +800,7 @@ class App:
 
         sets = [x for key, value in values.items() for x in ('--set', f'{key}={value}')]
         on = self.cfg.get('trainer_on')
-        command = [
+        cmd = [
             sys.executable,
             str(AI / 'training' / 'run.py'),
             'start',
@@ -878,18 +811,16 @@ class App:
             str(self.cfg['trainer_gpu']),
             *sets,
         ]
+        log = self.run / 'logs' / f'{run}.log'
+        log.parent.mkdir(parents=True, exist_ok=True)
         (runs / f'{run}.yaml').write_text(
-            yaml.safe_dump({'command': command[1:], 'started': datetime.now().isoformat(timespec='seconds')})
+            yaml.safe_dump({'command': cmd[1:], 'started': datetime.now().isoformat(timespec='seconds')})
         )
 
         def _launch():
-            self.trainer.exec(
-                'pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5',
-                capture_output=True,
-                timeout=60,
-            )
+            self.trainer.exec('pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5', capture_output=True, timeout=60)
             with open(log, 'wb') as out:
-                done = subprocess.run(command, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                done = subprocess.run(cmd, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             if done.returncode:
                 self.note = f'trainer failed (logs/{log.name})'
                 return
@@ -903,20 +834,20 @@ class App:
         win = tk.Toplevel(self.root, bg=WINDOW)
         win.title('Open session')
         win.transient(self.root)
-        columns = ('task', 'demos', 'rollouts', 'last used', 'training run')
-        tree = ttk.Treeview(win, columns=columns, show='headings', height=14)
-        for c, w in zip(columns, (300, 70, 70, 140, 240), strict=True):
+        cols = ('task', 'demos', 'rollouts', 'last used', 'training run')
+        tree = ttk.Treeview(win, columns=cols, show='headings', height=14)
+        for c, w in zip(cols, (300, 70, 70, 140, 240), strict=True):
             tree.heading(c, text=c[:1].upper() + c[1:], anchor='w')
             tree.column(c, width=w, anchor='w')
         tree.tag_configure('alt', background='#f4f7fb')
-        for name in saved_sessions():
+        for i, name in enumerate(saved_sessions()):
             folder = AI / 'recorder' / 'data' / name
             used = datetime.fromtimestamp((folder / SESSION).stat().st_mtime).strftime('%Y-%m-%d %H:%M')
             tree.insert(
                 '',
                 'end',
                 iid=name,
-                tags=('alt',) if len(tree.get_children()) % 2 else (),
+                tags=('alt',) if i % 2 else (),
                 values=(
                     name.replace('_', ' '),
                     len(list(folder.glob('episode_*/'))),
@@ -958,22 +889,19 @@ class App:
     def switch(self):
         name = self.session.get().strip().replace(' ', '_')
         if not name or name == self.sender.session:
-            self.session.set(self.sender.session)
-            return
+            return self.session.set(self.sender.session)
         if self.robot.recording:
             messagebox.showinfo('Switch session', 'Stop the active recording first.')
-            self.session.set(self.sender.session)
-            return
+            return self.session.set(self.sender.session)
         known = name in saved_sessions()
         model = session_model(name) if known else (name if self.fresh.get() else self.model_name)
         self.stop_policy()
         if model != self.model_name:
             tr = self.trainer
             if tr.live:
-                request = json.dumps({'save': self.model_name, 'load': model})
                 tr.exec(
                     f'cat > {tr.live}/switch.tmp && mv {tr.live}/switch.tmp {tr.live}/switch',
-                    input=request.encode(),
+                    input=json.dumps({'save': self.model_name, 'load': model}).encode(),
                     capture_output=True,
                     timeout=30,
                 )
@@ -993,28 +921,28 @@ class App:
         r, sel = self.robot, self.selector
         n = max((m['model'] for m in self.trainer.models), default=0)
         while r.events:
-            event = r.events.pop(0)
-            if event[0] == 'wheel':
-                sel.turn(event[1], n)
-            elif event[0] == 'show':
+            ev = r.events.pop(0)
+            if ev[0] == 'wheel':
+                sel.turn(ev[1], n)
+            elif ev[0] == 'show':
                 self.mode = 'hand' if self.mode == 'policy' else 'policy'
                 if self.mode == 'hand' and r.engaged:
                     r.engage(False)
-            elif event[0] == 'home':
+            elif ev[0] == 'home':
                 self.held_off = True
                 r.engage(False)
-            elif event[0] == 'recording':
-                if event[1]:
+            elif ev[0] == 'recording':
+                if ev[1]:
                     self.held_off = False
-                if event[1] and self.mode == 'policy' and not n:
+                if ev[1] and self.mode == 'policy' and not n:
                     self.note = 'no model yet'
-                elif event[1] and self.mode == 'policy' and not sel.serving and not self.loading:
+                elif ev[1] and self.mode == 'policy' and not sel.serving and not self.loading:
                     sel.choice = None
                     self.load(sel.ok(n))
             elif self.loading or self.swapping or r.driving:
                 self.note = 'busy loading' if self.loading or self.swapping else 'stop policy first'
             else:
-                self.load(sel.ok(n) if event[0] == 'ok' else sel.back(n))
+                self.load(sel.ok(n) if ev[0] == 'ok' else sel.back(n))
 
         if newest_due(sel, n, busy=bool(self.loading or self.swapping), rollout=r.recording or r.driving):
             self.load(sel.ok(n))
@@ -1023,8 +951,7 @@ class App:
             r.engage(want)
             self._asked = time.time()
 
-        blink = n > (sel.serving or 0) and not self.loading
-        on = blink and int(time.time() * 2) % 2 == 0
+        on = n > (sel.serving or 0) and not self.loading and int(time.time() * 2) % 2 == 0
         if on != self._light:
             r.light(on)
             self._light = on
@@ -1042,17 +969,19 @@ class App:
                 served = f'serving {sel.serving or "none"}'
             text = f'Model {picked} / {n}  {"latest" if picked == n else "older"}\n{self.note or served}'
 
-        shown = self.mode
-        if self.mode == 'policy' and self.loading:
-            shown = 'policy loading'
-        elif self.mode == 'policy' and sel.serving and not r.driving and not r.recording:
-            shown = 'policy ready'
+        shown = (
+            'policy loading'
+            if (self.mode == 'policy' and self.loading)
+            else (
+                'policy ready'
+                if (self.mode == 'policy' and sel.serving and not r.driving and not r.recording)
+                else self.mode
+            )
+        )
         tick = time.time()
-        right = {
-            'policy loading': int(tick * 4) % 2 == 0,
-            'policy ready': True,
-            'policy': int(tick) % 2 == 0,
-        }.get(shown, False)
+        right = {'policy loading': int(tick * 4) % 2 == 0, 'policy ready': True, 'policy': int(tick) % 2 == 0}.get(
+            shown, False
+        )
         if right != self._right:
             for name in RIGHT_LIGHTS:
                 r.light(right, name)
@@ -1073,17 +1002,17 @@ class App:
         return path
 
     def load(self, m):
+        if not m:
+            return
         gen = self._session_gen
-        if m and self.server_up:
+        if self.server_up:
             self.note, self.swapping = '', m
-            threading.Thread(target=self.serve, args=(m, gen), daemon=True).start()
-        elif m:
+        else:
             self.note, self.loading, self.load_started = '', m, time.time()
-            threading.Thread(target=self.serve, args=(m, gen), daemon=True).start()
+        threading.Thread(target=self.serve, args=(m, gen), daemon=True).start()
 
     def serve(self, m, gen=None):
-        if gen is None:
-            gen = self._session_gen
+        gen = self._session_gen if gen is None else gen
         tr, tr_live, log = self.trainer, self.trainer.live, self.run / 'logs' / 'serve.log'
         if not tr_live or gen != self._session_gen:
             return
@@ -1093,8 +1022,7 @@ class App:
         try:
             snap = f'{tr_live}/served/{m}_{time.strftime("%H%M%S")}'
             remote = tr.exec(
-                f'set -e; src=$(ls -d {tr_live}/models/{m}/checkpoints/*/pretrained_model | tail -1); '
-                f'mkdir -p {snap}; cp -al "$src" {snap}/; echo {snap}/pretrained_model',
+                f'set -e; src=$(ls -d {tr_live}/models/{m}/checkpoints/*/pretrained_model | tail -1); mkdir -p {snap}; cp -al "$src" {snap}/; echo {snap}/pretrained_model',
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1124,11 +1052,11 @@ class App:
                 return
             if self.swapping:
                 self.server_up, self.swapping, self.loading, self.load_started = False, None, m, time.time()
+            cfg_path = shlex.quote(str(self.served_config()))
             serve_cmd = (
-                f'exec scripts/run_inference --model {shlex.quote(remote)} --config {shlex.quote(str(self.served_config()))}'
+                f'exec scripts/run_inference --model {shlex.quote(remote)} --config {cfg_path}'
                 if tr.is_local
-                else f'exec scripts/run_inference --server --model {shlex.quote(str(local))} '
-                f'--serve-model {shlex.quote(remote)} --config {shlex.quote(str(self.served_config()))}'
+                else f'exec scripts/run_inference --server --model {shlex.quote(str(local))} --serve-model {shlex.quote(remote)} --config {cfg_path}'
             )
             with open(log, 'ab') as out:
                 done = subprocess.run(
@@ -1149,10 +1077,8 @@ class App:
                 if time.time() > deadline:
                     raise RuntimeError(f'server did not announce {name}')
                 time.sleep(0.5)
-            if gen != self._session_gen:
-                return
-            self.load_seconds = time.time() - self.load_started
-            self.server_up = True
+            if gen == self._session_gen:
+                self.load_seconds, self.server_up = time.time() - self.load_started, True
         except Exception as e:
             if gen == self._session_gen:
                 self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
@@ -1170,19 +1096,10 @@ class App:
             time.sleep(0.5)
         return True
 
-    @staticmethod
-    def others_recording() -> bool:
-        return _proc_running('record record ')
-
-    @staticmethod
-    def others_serving() -> bool:
-        return _proc_running('inference serve')
-
     def episode_rows(self):
         name = self.reviewing or self.sender.session
-        session = AI / 'recorder' / 'data' / name
+        session, datasets = AI / 'recorder' / 'data' / name, AI / 'recorder' / 'data' / 'datasets'
         trained = {} if self.reviewing else {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}
-        datasets = AI / 'recorder' / 'data' / 'datasets'
         rows = []
         for kind, folder, shards in (
             ('demo', session, datasets / f'{name}_measured_lead6_inpainted.shards'),
@@ -1194,67 +1111,73 @@ class App:
                     continue
                 sent = self.sender.name(kind, d.name)
                 if sent in trained:
-                    e = trained[sent]
-                    state = 'trained' if kind == 'demo' else f'trained ({e["human"]})'
+                    state = 'trained' if kind == 'demo' else f'trained ({trained[sent]["human"]})'
+                elif sent in self.sender.sent and not self.reviewing:
+                    state = 'sent'
                 else:
-                    state = (
-                        'sent'
-                        if sent in self.sender.sent and not self.reviewing
-                        else 'exported'
-                        if (shards / d.name / 'done.json').exists()
-                        else 'exporting'
-                    )
+                    state = 'exported' if (shards / d.name / 'done.json').exists() else 'exporting'
                 ns = re.search(r'duration:\s*nanoseconds:\s*(\d+)', meta.read_text())
-                length = f'{int(ns.group(1)) / 1e9:.0f} s' if ns else ''
-                rows.append((meta.stat().st_mtime, d.name.removeprefix('episode_'), kind, 'saved', length, state))
+                rows.append((
+                    meta.stat().st_mtime,
+                    d.name.removeprefix('episode_'),
+                    kind,
+                    'saved',
+                    f'{int(ns.group(1)) / 1e9:.0f} s' if ns else '',
+                    state,
+                ))
             log = folder / 'discarded.log'
             for line in log.read_text().splitlines() if log.exists() else []:
                 t, ep = line.split()
                 rows.append((float(t), ep.removeprefix('episode_'), kind, 'discarded', '', ''))
         mark = session / RESET
         since = float(mark.read_text()) if mark.exists() else 0.0
-        rows = sorted((r for r in rows if r[0] > since), reverse=True)
-        return [(n, datetime.fromtimestamp(t).strftime('%H:%M:%S'), *rest) for t, n, *rest in rows]
+        return [
+            (n, datetime.fromtimestamp(t).strftime('%H:%M:%S'), *rest)
+            for t, n, *rest in sorted((r for r in rows if r[0] > since), reverse=True)
+        ]
 
     def draw_gpus(self):
         c, tr = self.gpu_canvas, self.trainer
         c.delete('all')
-        cards, apps = [], []
-        for line in tr.gpu.splitlines():
-            parts = [x.strip() for x in line.split(',')]
-            if len(parts) == 5:
-                cards.append(parts)
-            elif len(parts) == 2:
-                apps.append(parts[0])
+        parts_list = [[x.strip() for x in line.split(',')] for line in tr.gpu.splitlines()]
+        cards, apps = [p for p in parts_list if len(p) == 5], [p[0] for p in parts_list if len(p) == 2]
         if not cards:
-            c.create_text(8, 10, text=f'{tr.name}: no reading', anchor='nw', font=FONT, fill=DIM)
-            return
+            return c.create_text(8, 10, text=f'{tr.name}: no reading', anchor='nw', font=FONT, fill=DIM)
         width = max(int(c.winfo_width()), int(c['width'])) - 12
         for i, (index, util, used, total, uuid) in enumerate(cards):
-            y = 6 + i * 54
-            util, used, total = float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
-            shared = apps.count(uuid)
-            mine = '*' if index == str(self.cfg['trainer_gpu']) else ''
-            c.create_text(6, y, text=f'GPU {index}{mine} ({shared}p)', anchor='nw', font=MONO)
+            y, util, used, total = 6 + i * 54, float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
+            c.create_text(
+                6,
+                y,
+                text=f'GPU {index}{"*" if index == str(self.cfg["trainer_gpu"]) else ""} ({apps.count(uuid)}p)',
+                anchor='nw',
+                font=MONO,
+            )
             for row, (label, share, text) in enumerate((
                 ('util', util / 100, f'{util:3.0f}%'),
                 ('mem ', used / total, f'{used / 1024:.1f}/{total / 1024:.0f}G'),
             )):
                 top = y + 16 + row * 17
                 c.create_rectangle(6, top, 6 + width, top + 14, fill='#e6e6e6', outline='#bcbcbc')
-                color = '#cf222e' if share > 0.9 else '#2da44e'
-                c.create_rectangle(7, top + 1, 7 + (width - 2) * min(share, 1.0), top + 14, fill=color, outline='')
+                c.create_rectangle(
+                    7,
+                    top + 1,
+                    7 + (width - 2) * min(share, 1.0),
+                    top + 14,
+                    fill='#cf222e' if share > 0.9 else '#2da44e',
+                    outline='',
+                )
                 c.create_text(10, top + 7, text=f'{label} {text}', anchor='w', font=MONO)
 
     def refresh(self):
         r, tr, s = self.robot, self.trainer, self.trainer.status
         self.draw_gpus()
-        joints = r.rate(RATES['joint states'])
-        rows = self.episode_rows()
+        joints, rows = r.rate(RATES['joint states']), self.episode_rows()
         saved = sum(row[3] == 'saved' for row in rows)
         self.fill(self.episodes, rows)
-        title = f'Episodes ({self.reviewing.replace("_", " ")})' if self.reviewing else 'Episodes'
-        self.episodes.master.config(text=f'{title}  {saved} saved / {len(rows) - saved} discarded')
+        self.episodes.master.config(
+            text=f'{"Episodes (" + self.reviewing.replace("_", " ") + ")" if self.reviewing else "Episodes"}  {saved} saved / {len(rows) - saved} discarded'
+        )
         self.fill(
             self.models,
             [
@@ -1263,50 +1186,56 @@ class App:
             ],
         )
 
-        rec_state = 'recording' if r.recording else 'ready' if self.session_recorder.running else 'off'
+        rec_state = 'recording' if r.recording else ('ready' if self.session_recorder.running else 'off')
         policy_state = (
             f'model {self.selector.serving}'
-            if self.server_up and self.selector.serving
-            else 'loading'
-            if self.loading or self.swapping
-            else 'elsewhere'
-            if self.others_serving()
-            else 'off'
+            if (self.server_up and self.selector.serving)
+            else (
+                'loading'
+                if (self.loading or self.swapping)
+                else ('elsewhere' if _proc_running('inference serve') else 'off')
+            )
         )
         processes = [
             ('robot', 'joint states', 'ok' if joints > 50 else 'missing', f'{joints:.0f} Hz'),
             ('robot', 'recorder', rec_state, ''),
             ('robot', 'policy', policy_state, ''),
+            *(
+                (
+                    'inpaint' if 'inpainted' in t else 'robot',
+                    name,
+                    'ok' if r.rate(t) > 15 else 'slow',
+                    f'{r.rate(t):.0f} Hz',
+                )
+                for name, t in CAMERAS.items()
+            ),
         ]
-        for name, topic in CAMERAS.items():
-            hz = r.rate(topic)
-            processes.append((
-                'inpaint' if 'inpainted' in topic else 'robot',
-                name,
-                'ok' if hz > 15 else 'slow',
-                f'{hz:.0f} Hz',
-            ))
         if tr.error:
             processes.append((tr.name, 'training', 'unreachable', ''))
         elif s is None:
             processes.append((tr.name, 'training', tr.starting or 'connecting', ''))
         else:
-            age = time.time() - s['updated']
             min_eps = s.get('min_episodes', self._min_eps())
-            if age > STALE and s['phase'] != 'compiling':
-                tr_state = 'stalled'
-            elif s['phase'] == 'waiting' and len(s['episodes']) < min_eps:
-                tr_state = f'waiting ({len(s["episodes"])}/{min_eps})'
-            else:
-                tr_state = s['phase']
-            sps = s.get('steps_per_s')
-            processes.append((tr.name, 'training', tr_state, f'{sps:.1f} st/s' if sps else ''))
+            tr_state = (
+                'stalled'
+                if (time.time() - s['updated'] > STALE and s['phase'] != 'compiling')
+                else (
+                    f'waiting ({len(s["episodes"])}/{min_eps})'
+                    if (s['phase'] == 'waiting' and len(s['episodes']) < min_eps)
+                    else s['phase']
+                )
+            )
+            processes.append((
+                tr.name,
+                'training',
+                tr_state,
+                f'{s["steps_per_s"]:.1f} st/s' if s.get('steps_per_s') else '',
+            ))
         processes.append(('robot', 'sender', 'error' if self.sender.error else 'ok', f'{len(self.sender.sent)} sent'))
         self.fill(self.processes, processes)
 
         for topic, label in self.thumbs.items() if not self.episode.active else ():
-            data = r.frames.get(topic)
-            if data:
+            if data := r.frames.get(topic):
                 image = Image.open(io.BytesIO(data))
                 image.thumbnail((THUMB, THUMB))
                 photo = ImageTk.PhotoImage(image)
@@ -1326,8 +1255,7 @@ class App:
             ax.tick_params(labelsize=8, colors=DIM)
             ax.grid(True, color='#e6e6e6', lw=0.6)
             ax.set_axisbelow(True)
-        h = [x for x in tr.history if x[2] is not None]
-        if h:
+        if h := [x for x in tr.history if x[2] is not None]:
             loss.plot([x[1] for x in h], [x[2] for x in h], color='black', lw=0.8)
         for e in (tr.status or {}).get('episodes', []):
             loss.axvline(e['at_step'], color='#8c959f', lw=0.6, ls='--')
@@ -1335,9 +1263,7 @@ class App:
             loss.plot(m['trunk_step'], m['loss'] or 0, 'o', color='black', ms=4)
         loss.set_title('Loss', fontsize=9, loc='left')
         loss.set_xlabel('step', fontsize=8, color=DIM)
-
-        h = [x for x in tr.history if x[4] is not None]
-        if h:
+        if h := [x for x in tr.history if x[4] is not None]:
             t0 = h[0][0]
             lr.plot([(x[0] - t0) / 60 for x in h], [x[4] for x in h], color='black', lw=0.8, drawstyle='steps-post')
             for x in h:
@@ -1345,12 +1271,10 @@ class App:
                     lr.axvline((x[0] - t0) / 60, color='#8c959f', lw=0.6)
         lr.set_title('LR', fontsize=9, loc='left')
         lr.set_xlabel('min', fontsize=8, color=DIM)
-
         eps = (tr.status or {}).get('episodes', [])
         human.bar(range(1, len(eps) + 1), [e['human'] for e in eps], color='black', width=0.6)
         human.set_title('Corrections / episode', fontsize=9, loc='left')
         human.set_xlabel('episode', fontsize=8, color=DIM)
-
         self.figure.tight_layout()
         self.canvas.draw_idle()
         self.root.after(3000, self.redraw)
@@ -1365,8 +1289,7 @@ class App:
 
 
 def main() -> None:
-    cfg = yaml.safe_load((AI / 'training' / 'live.yaml').read_text())
-    app = App(cfg)
+    app = App(yaml.safe_load((AI / 'training' / 'live.yaml').read_text()))
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: app.root.after(0, app.close))
     app.root.mainloop()
