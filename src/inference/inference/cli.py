@@ -524,8 +524,8 @@ def probe(model, config, device, depth, out):
 
     \b
     Examples:
-      inference probe models/smolvla_CupToContainer/step-030000 --depth 4
-      inference probe models/vita_CupToContainer/step-060000 --json vita_tree.json
+      inference probe models/smolvla_task/step-030000 --depth 4
+      inference probe models/multi_task_dit_task/step-030000 --json tree.json
     """
     from inference import probe as probe_mod
     from inference.policies import LeRobotPolicy

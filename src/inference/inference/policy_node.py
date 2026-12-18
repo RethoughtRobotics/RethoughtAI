@@ -1,23 +1,4 @@
-"""Policy node: a LeRobot policy on the robot's topics, publishing action chunks for the runtime.
-
-Observations are built as the LeRobot export built training frames: the latest message of each
-camera, the TCP, joints and gripper. A worker thread runs the policy every `every` steps, so
-inference never blocks ROS callbacks, and publishes:
-  chunk       moveit_msgs/RobotTrajectory stamped at observation time: `{arm}_tcp` targets
-              (base frame) and the `{arm}_gripper` trigger, at k / fps
-  chunk_path  nav_msgs/Path of the targets, for RViz
-  attention   (MultiTask DiT, with `attention` set) per camera, `<attention>/<camera>`: the view its
-              CLIP saw, tinted where the CLS token attends (inference.attention.ClsAttention), and
-              `<attention>/<camera>/{weights,pooled_l11,pooled_l12}` its raw parts (inference.tensor_image)
-With RTC, each chunk continues the last one over the measured inference delay.
-A policy that sees past steps (n_obs_steps > 1, MultiTask DiT) gets them one step apart, as in
-training, from observations sampled every half step, not from its previous inference (~100 ms back).
-When the runtime engages or releases (`engaged`), the policy starts fresh: no chunk carries over.
-A cuff squeeze (`cuff`) is a correction by hand, for any policy: it restarts when one starts and
-ends; plans during it follow the hand (no previous chunk is continued), and on release the newest is
-re-anchored on the corrected pose, as the runtime executes it, so the next one continues from there.
-A VR takeover (`takeover`, the teleop's --takeover) is the same correction.
-"""
+"""Single-arm ROS 2 policy node: collects observations, runs policy inference off-thread, and publishes chunks."""
 
 import math
 import threading

@@ -238,8 +238,7 @@ def trained_tasks(model, revision=None):
 
 
 def chunk_length(config):
-    """Actions in a chunk the policy returns (config.json as a dict): `chunk_size` (ACT, SmolVLA), or
-    `n_action_steps` for a policy that plans `horizon` steps and returns the first ones (VITA)."""
+    """Number of action steps returned per chunk (`chunk_size` or `n_action_steps`)."""
     return config.get('chunk_size') or config['n_action_steps']
 
 
@@ -341,22 +340,10 @@ def record_encoding(encoder, sink):
 
 
 class LeRobotPolicy:
-    """Any LeRobot policy (ACT, SmolVLA, ...) through LeRobot's own loading and processors.
+    """Wrapper around LeRobot policies (Multi-Task DiT, SmolVLA) for ROS 2 inference.
 
-    Observation: `observation.images.<key>` (H, W, 3) uint8 RGB and `observation.state` (`state()`).
-    Returns the unnormalized (chunk_size, 7) chunk, relative to the TCP (labels.chunk_actions). Without
-    LeRobot processor files, normalizes with the checkpoint's normalization_stats.json.
-
-    Layouts, told apart by the checkpoint's feature shapes:
-      17-D state, 7-D actions   trained with training/TRAINING.md's transform (ACT, SmolVLA, VITA, MultiTask DiT)
-            15-D state, 8-D actions   trained on the dataset as exported (GR00T, kinesthetic VITA): absolute goals
-                                [x y z qx qy qz qw trigger] out, made relative to the TCP observed
-                28-D state, 14-D actions  raw bimanual pose-only export: absolute left/right poses stay
-                30-D state, 16-D actions  the same with each arm's gripper (0 open .. 1 closed) after its pose
-                                  absolute for BimanualPolicyNode; no gripper or relative conversion
-
-    With `rtc` (RTCConfig fields): `prev`, the unexecuted actions of the current chunk, is inpainted
-    over the first `delay` steps (Real-Time Chunking).
+    Supports single-arm relative/absolute layouts and bimanual absolute/relative6d layouts,
+    optional Real-Time Chunking (`rtc`), and diffusion chunk inpainting (`inpaint.py`).
     """
 
     def __init__(
@@ -433,7 +420,6 @@ class LeRobotPolicy:
                 for k, st in stats.items()
             }
             self.pre, self.post = make_pre_post_processors(cfg, dataset_stats=stats)
-        # for RTC; GR00T normalizes inside its own packing step
         self.normalizer = next((s for s in self.pre.steps if isinstance(s, NormalizerProcessorStep)), None)
         # Per arm, the mean of the training states' quaternions: every training frame lies on its side, so the
         # runtime gives each TCP quaternion that sign (bimanual_policy_node).

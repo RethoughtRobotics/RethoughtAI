@@ -1,22 +1,7 @@
-"""Train a policy (ACT, SmolVLA, Multi-Task DiT, VITA) on a LeRobot dataset, one or two arms.
+"""Train a Multi-Task DiT or SmolVLA policy on a LeRobot dataset (single-arm or bimanual).
 
-Actions and state:
-  --actions raw            state and actions as the dataset stores them, any size (one or two arms, grippers or not)
-  --actions tcp_relative   one arm: absolute 8-D actions to TCP-relative 7-D, 17-D state (quaternion to 6-D rotation)
-Every episode trains except those held out with --val_episodes; normalization stats come from the training split.
-
-Update rounds start from a trained policy (--init_from) and keep its config and normalization stats. The new data is
-an extra dataset (--corrections_repo_id; --corrections_interventions_only trains on the frames a person drove):
-  --replay R --passes P    every batch is (1 - R) new frames and R replayed frames (the training set and the extra
-                           dataset's episodes not in --corrections_share_episodes); P passes over the new frames set
-                           the steps (ReplaySampler)
-
-Usage:
-    train --policy_type multi_task_dit --actions raw --dataset_repo_id user/Demos --output_dir outputs/run \\
-        --steps 20000 --batch_size 96
-    train --policy_type multi_task_dit --actions raw --dataset_repo_id user/Demos --init_from BASE \\
-        --corrections_repo_id user/Corrections --corrections_interventions_only \\
-        --corrections_share_episodes 19 20 21 --replay 0.75 --passes 10 --output_dir outputs/round2
+Supports training from scratch, WSD decay branches, continual-correction update rounds
+(`--init_from` + `--corrections_repo_id` with `--replay` / `--passes`), and live training.
 """
 
 import argparse
@@ -63,7 +48,7 @@ from .warmstart import (
 from .wrapped_dataset import ACTIONS, CupToContainerDataset, split_episodes
 
 # The Multi-Task DiT's denoiser layers LoRA adapts: each transformer block's attention projections and
-# MLP (RethoughtAI inference.lora.DIT_TARGETS), as a PEFT target regex over the policy's module names.
+# PEFT LoRA target regex covering the DiT denoiser attention and MLP projections.
 DIT_LORA_TARGETS = r'.*noise_predictor\.transformer_blocks\.\d+\.(attn\.(qkv_proj|out_proj)|mlp\.(0|2))'
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', force=True)
@@ -367,8 +352,6 @@ def build_optimizer(policy_type: str, policy: torch.nn.Module, steps: int):
             betas=cfg.optimizer_betas,
             eps=cfg.optimizer_eps,
             weight_decay=cfg.optimizer_weight_decay,
-            # One kernel for every parameter's update instead of a few per tensor group: the same AdamW, about 5 ms
-            # less of a step on the live recipe (torch.profiler, RTX 6000 Ada).
             fused=next(policy.parameters()).is_cuda,
         )
         scheduler = cfg.get_scheduler_preset().build(optimizer, num_training_steps=steps)
@@ -984,7 +967,7 @@ def train(args):
 
     ema = None
     if args.ema_power is not None:
-        # Exponential moving average of the weights; checkpoints store the EMA weights (as VITA does).
+        # Exponential moving average of weights; checkpoints store EMA weights.
         from diffusers.training_utils import EMAModel
 
         ema = EMAModel(parameters=policy.parameters(), power=args.ema_power)
@@ -1630,7 +1613,7 @@ def live_rounds(
             state['since'] += 1
             if args.live_nonstop and quota.owed < 2 * quota.per_batch and state['since'] < args.save_freq:
                 # The next pass before this one runs dry: the DataLoader's iteration ends when the sampler does, and
-                # a new one waits seconds for its workers' first batches (GPU idle, torch.profiler).
+                # Avoid recreating workers between rounds so the GPU does not stall on worker startup.
                 quota.revisit()
             losses.append(loss.item())
             losses[:] = losses[-args.log_freq :]
@@ -1664,12 +1647,12 @@ def parse_args():
         'DiT on an H200 (4.3 against 2.6), the first steps slower while it compiles',
     )
     p.add_argument('--precision', choices=['bf16', 'fp32'], default='bf16')
-    p.add_argument('--grad_clip', type=float, default=10.0, help='Max grad norm (VITA upstream: 1.0)')
+    p.add_argument('--grad_clip', type=float, default=10.0, help='Max gradient norm')
     p.add_argument(
         '--ema_power',
         type=float,
         default=None,
-        help='Enable EMA of weights with this power (VITA upstream: 0.75); checkpoints save EMA weights',
+        help='Enable EMA of weights with this power; checkpoints save EMA weights',
     )
     p.add_argument(
         '--cameras',
