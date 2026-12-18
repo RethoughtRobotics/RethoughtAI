@@ -1,4 +1,4 @@
-"""Deployment contracts for raw-pose VITA; no weights, ROS nodes or robot commands."""
+"""Deployment contracts for raw-pose MultiTaskDiT; no weights, ROS nodes or robot commands."""
 
 import json
 from pathlib import Path
@@ -19,7 +19,7 @@ from inference.runtime import check_merge
 
 def config(state=15, action=8):
     return {
-        'type': 'vita',
+        'type': 'multi_task_dit',
         'input_features': {'observation.state': {'type': 'STATE', 'shape': [state]}},
         'output_features': {'action': {'type': 'ACTION', 'shape': [action]}},
         'n_action_steps': 16,
@@ -32,19 +32,20 @@ def settings():
     return yaml.safe_load(path.read_text())['inference']
 
 
-def test_absolute_vita_has_separate_schedule_and_full_latency_coverage():
+def test_absolute_dit_has_separate_schedule_and_full_latency_coverage():
     cfg = config()
     s = policy_settings(settings(), cfg)
     effective = {**cfg, **s['overrides']}
     assert cfg['n_action_steps'] == 16  # never rewrite the downloaded training config
-    assert chunk_length(effective) == 32 and s['every'] == 16
-    assert s['merge'] == {'type': 'ramp', 'ramp': 10} and not s.get('rtc')
+    assert s['overrides'] == {'num_inference_steps': 10, 'n_action_steps': 31}
+    assert chunk_length(effective) == 31 and s['every'] == 4
+    assert s['merge'] == {'type': 'ensemble', 'coeff': -0.05} and not s.get('rtc')
     assert check_merge(s['merge'], chunk_length(effective), s['every']) is None
 
 
 def test_checkpoints_trained_on_lead_labels_get_no_run_time_lead():
     cfg = settings()
-    cfg['policies']['vita_absolute']['merge'] = {'type': 'latest', 'lead': 0.4}
+    cfg['policies']['multi_task_dit_absolute']['merge'] = {'type': 'latest', 'lead': 0.4}
     s = policy_settings(cfg, config(), 'andnetdeboer/BlueCupRedContainer_kin_lead640ms')
     assert s['merge'] == {'type': 'latest'}
     assert policy_settings(cfg, config())['merge']['lead'] == 0.4  # the config is not changed
@@ -61,9 +62,9 @@ def test_prompt_is_the_task_the_checkpoint_was_trained_on(tmp_path):
     assert trained_tasks(tmp_path) == ()  # a checkpoint without train_config.json
 
 
-def test_old_relative_vita_schedule_is_unchanged():
+def test_old_relative_dit_schedule_is_unchanged():
     s = policy_settings(settings(), config(17, 7))
-    assert s['every'] == 1 and s['merge'] == {'type': 'ensemble', 'coeff': -0.05}
+    assert s['every'] == 4 and s['merge'] == {'type': 'ensemble', 'coeff': -0.5, 'ramp': 4}
     assert not s.get('overrides')
 
 
@@ -109,8 +110,8 @@ def test_sweeptrash_uses_coordinated_absolute_schedule():
     cfg = config(28, 14)
     assert action_layout(cfg) == 'bimanual_absolute'
     s = policy_settings(bimanual_settings(), cfg)
-    assert s['every'] == 16 and s['overrides'] == {'n_action_steps': 32}
-    assert s['merge'] == {'type': 'latest'} and not s.get('rtc')
+    assert s['every'] == 20 and s['overrides'] == {'num_inference_steps': 10, 'n_action_steps': 31}
+    assert s['merge'] == {'type': 'latest'} and s.get('inpaint') and not s.get('rtc')
 
 
 @pytest.mark.parametrize('arm', ['left', 'right'])
@@ -144,9 +145,10 @@ def test_absolute_policy_roundtrip_does_not_add_tcp_or_lead():
     rotations = Rotation.from_euler('xyz', [[0.1, 0.4, 0.3], [0.2, 0.6, 0.4]])
     absolute = np.column_stack([positions, rotations.as_quat(), [0.2, 0.8]])
     p = LeRobotPolicy.__new__(LeRobotPolicy)
-    p.absolute, p.rtc, p.type = True, None, 'vita'
+    p.absolute, p.rtc, p.type = True, None, 'smolvla'
     p.torch, p.device, p.task = torch, torch.device('cpu'), ''
     p.features, p.image_shapes = ['observation.state'], {}
+    p._zero_gripper, p.nudge = False, None
     p.pre, p.post = lambda batch: batch, lambda actions: actions
     p.policy = SimpleNamespace(predict_action_chunk=lambda batch: torch.tensor(absolute)[None])
     relative = p({'observation.state': np.zeros(15, np.float32)}, tcp=tcp)
@@ -164,7 +166,7 @@ def test_no_motion_check_reports_supported_and_rejects_bimanual(tmp_path):
     (model / 'config.json').write_text(json.dumps(config()))
     result = runner.invoke(main, ['check', str(model), '--config', str(cfg_path)])
     assert result.exit_code == 0, result.output
-    assert '32 targets, predict every 16' in result.output and 'pose lead 0 s, gripper lead 0 s' in result.output
+    assert '31 targets, predict every 4' in result.output and 'pose lead 0 s, gripper lead 0 s' in result.output
     (model / 'config.json').write_text(json.dumps(config(28, 14)))
     result = runner.invoke(main, ['check', str(model), '--config', str(cfg_path)])
     assert result.exit_code != 0 and 'bimanual' in result.output
@@ -176,9 +178,11 @@ def test_no_motion_check_reports_supported_and_rejects_bimanual(tmp_path):
 
 def test_bimanual_wrapper_preserves_raw_absolute_actions_and_state_order():
     p = LeRobotPolicy.__new__(LeRobotPolicy)
-    p.absolute, p.bimanual, p.rtc, p.type = True, True, None, 'vita'
+    p.absolute, p.bimanual, p.rtc, p.type = True, True, None, 'smolvla'
+    p._zero_gripper, p.state_dims, p.nudge = False, None, None
     p.torch, p.device, p.task = torch, torch.device('cpu'), ''
     p.features, p.image_shapes = ['observation.state'], {}
+    p._zero_gripper, p.nudge = False, None
     p.pre, p.post = lambda batch: batch, lambda actions: actions
     actions = np.tile(
         np.r_[[0.6, 0.2, 0.1, 0.0, -0.5, 0.0, 0.8660254], [0.6, -0.2, 0.1, 0.0, 0.5, 0.0, 0.8660254]], (32, 1)
@@ -198,8 +202,13 @@ def test_bimanual_wrapper_preserves_raw_absolute_actions_and_state_order():
 def test_a_replay_as_a_checkpoint_runs_with_its_chunks_schedule_merge_and_layout():
     from inference.cli import replay_as
 
-    model_cfg = config()  # absolute VITA: 32-step chunks, a new one every 16 steps, latest
+    model_cfg = config()  # absolute DiT: 31-step chunks (from overrides), a new one every 4 steps
     cfg, merge, absolute = replay_as(settings(), model_cfg, policy_settings(settings(), model_cfg))
-    assert cfg['chunk_size'] == 32 and cfg['n_action_steps'] == 16 and merge['type'] == 'ramp' and absolute
+    assert (
+        cfg['chunk_size'] == 31
+        and cfg['n_action_steps'] == 4
+        and merge['type'] == 'ensemble'
+        and absolute
+    )
     relative = config(17, 7)
     assert not replay_as(settings(), relative, policy_settings(settings(), relative))[2]

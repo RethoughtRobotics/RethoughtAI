@@ -109,6 +109,10 @@ class SessionScreen(BaxterScreen):
         node.create_subscription(String, MODE_TOPIC, lambda m: self.show_mode(m.data), qos)
 
     numbering = None  # the recorder's next episode number in the current mode (its folder)
+    _strip = None
+    _review = 0
+    model = ''
+    mode = ''
 
     def show_mode(self, mode):
         self.mode = mode or ''

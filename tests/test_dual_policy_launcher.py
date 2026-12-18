@@ -59,14 +59,25 @@ def test_dual_policy_uses_each_arms_own_topics(tmp_path, selection):
     assert len(commands) == 2
     for arguments, arm in zip(commands, ('left', 'right')):
         assert option(arguments, '--arm') == arm
-        assert option(arguments, '--input') == 'plan'  # the replay stream plays policies
+        assert option(arguments, '--input') == 'vr'
         assert option(arguments, '--vr-config') == 'vr_axes_policy.yaml'
+        assert option(arguments, '--vr-topic') == f'/policy/{arm}/target'
         assert option(arguments, '--vr-trigger-topic') == f'/policy/{arm}/trigger'
-        assert '--vr-topic' not in arguments
         assert arguments.count('--vr-trigger-topic') == 1
         assert arguments.count('--no-gripper') == 1
         other = 'right' if arm == 'left' else 'left'
         assert not any(f'/policy/{other}/' in value for value in arguments)
+
+
+def test_dual_policy_plan_uses_plan_input_per_arm(tmp_path):
+    commands = teleop_arguments(render_commands(tmp_path, '--policy-plan', '--no-gripper'))
+    assert len(commands) == 2
+    for arguments, arm in zip(commands, ('left', 'right')):
+        assert option(arguments, '--arm') == arm
+        assert option(arguments, '--input') == 'plan'
+        assert option(arguments, '--vr-config') == 'vr_axes_policy.yaml'
+        assert option(arguments, '--vr-trigger-topic') == f'/policy/{arm}/trigger'
+        assert '--vr-topic' not in arguments
 
 
 @pytest.mark.parametrize('arm', ['left', 'right'])
@@ -85,7 +96,8 @@ def test_single_arm_and_recorder_selection(tmp_path, arm, form, policy):
     assert option(arguments, '--arm') == arm
     assert '--no-gripper' in arguments
     if policy:
-        assert option(arguments, '--input') == 'plan'
+        assert option(arguments, '--input') == 'vr'
+        assert option(arguments, '--vr-topic') == f'/policy/{arm}/target'
         assert option(arguments, '--vr-trigger-topic') == f'/policy/{arm}/trigger'
         assert option(arguments, '--vr-config') == 'vr_axes_policy.yaml'
     else:
