@@ -229,13 +229,12 @@ inference:
     screen: true  # Baxter's head display, the recorder's session screens
     session: Policy rollout
   nudge: /policy/left/nudge  # a nudge adapter's offset of each plan (inference.nudge)
-  # MultiTask DiT: <this>/<camera>, where its CLIP looks (inference.attention). Off by default: on the
-  # laptop GPU it makes each plan several times slower, which the arm feels as lag. Enable to study keys.
+  # MultiTask DiT: <this>/<camera>, attention map publication (inference.attention); off by default for lower latency.
   # attention: /policy/left/attention
   z: /policy/left/z  # the MultiTask DiT's observation encoding of each plan, stamped as the chunk (inference.tensor_image)
   joint_states: /robot/joint_states
   gripper: /robot/end_effector/left_gripper/state
-  task: Pick up the blue cup and place it in the red container  # only if a checkpoint's dataset tasks are unreadable
+  task: Pick up the blue cup and place it in the red container  # fallback task prompt if dataset metadata is unreadable
   deadman:  # held = run: the trackpad touch of the controller driving this arm
     topic: /libsurvive/joy
     frame_id: LHR-12D31191  # right_serial in libsurvive_ros2 vive_devices.yaml; swap_hands gives it the left arm
@@ -246,30 +245,19 @@ inference:
     smolvla:
       every: 10
       merge: {type: latest}
-      overrides: {num_steps: 10}  # flow steps; 5 matched 10's held-out error, ~170 ms faster
-      # execution_horizon > inference delay in steps (~13 next to the sim), or chunks seam
+      overrides: {num_steps: 10}
+      # execution_horizon > inference delay in steps
       rtc: {execution_horizon: 25, max_guidance_weight: 10.0}
     multi_task_dit:
-      # chunks of 24 (of a 32-step plan) from the last 2 steps; ~100 ms on the laptop GPU (10 DDPM
-      # steps), so every 4 steps, ensembled. Offline on episode 4 it matches VITA's error.
-      # coeff -0.5: the newest of ~6 overlapping chunks weighs 41%, so the merge keeps a plan's own dip
-      # to the cup and its gripper timing; an even average flattens the bottom of a reach that the
-      # plans time slightly differently. The gripper follows the plan as trained (no gripper_lead).
-      # ramp: a new chunk's weight grows over 4 steps (one plan interval). Without it a chunk
-      # disagreeing with the others by 15 to 35 mm moved the target by up to half of that in one step
-      # right after an engage or a correction, while only one or two chunks overlapped.
+      # Ensemble recent overlapping chunks with exponential recency weighting (coeff < 0) and a
+      # short weight ramp across each replan interval.
       every: 4
       merge: {type: ensemble, coeff: -0.5, ramp: 4}
     multi_task_dit_absolute:
-      # Kinesthetic cup DiTs: raw 15-D state, 8-D absolute pose + gripper. 10 DDPM steps (~130 ms on
-      # the laptop GPU; its 100 gave the same offline error at 12x the time). A new plan every 4 frames
-      # (0.16 s), every step the average of the plans covering it (ACT's temporal ensembling, newest
-      # weighted most): no single plan moves the arm, so a plan's disagreement with the last is averaged
-      # out rather than played. No lead: the teleop's plan input plays the plan on its own timing
-      # (BaxterSDK --input plan), so goals are not sent ahead of when they are due.
+      # Absolute TCP pose + gripper DiT played via --input plan with temporal ensembling across chunks.
       every: 4
       merge: {type: ensemble, coeff: -0.05}
-      overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
+      overrides: {num_inference_steps: 10, n_action_steps: 31}  # plan starts at the older of 2 stacked observations
   # --replay
   chunk_size: 100
   n_action_steps: 1
