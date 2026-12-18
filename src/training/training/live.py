@@ -32,7 +32,7 @@ CAMERAS = {
     'right hand': '/cameras/right_hand_camera/image/processed/compressed',
 }
 RATES = {'joint states': '/robot/joint_states', **CAMERAS}
-NAVIGATOR = '/robot/navigators/left_navigator/state'
+NAVIGATOR = '/robot/navigators/right_navigator/state'
 RIGHT_LIGHTS = ('right_inner_light', 'right_outer_light')
 LIGHT = 'left_outer_light'
 ENGAGED, ENGAGE = '/policy/both/engaged', '/policy/both/engage'

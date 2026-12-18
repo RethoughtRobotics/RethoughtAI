@@ -135,6 +135,9 @@ trigger:
   type: digital_io
   msg_type: baxter_core_msgs/DigitalIOState
   state_field: state
+  record: /robot/digital_io/left_button_show/state
+  success: /robot/digital_io/left_button_ok/state
+  discard: /robot/digital_io/left_button_back/state
   screen: session
   light:
     topic: /robot/digital_io/command
