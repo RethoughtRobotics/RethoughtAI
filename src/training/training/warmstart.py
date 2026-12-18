@@ -54,57 +54,6 @@ def subset(batch: dict, mask: torch.Tensor) -> dict:
     return out
 
 
-def pcgrad(g1: torch.Tensor, g2: torch.Tensor) -> tuple[torch.Tensor, float]:
-    """The PCGrad sum of two flat gradients, and their cosine before projection.
-
-    Both projections use the original gradients, as in the paper's two-task case.
-    """
-    dot = torch.dot(g1, g2)
-    cos = (dot / (g1.norm() * g2.norm()).clamp_min(1e-12)).item()
-    if dot >= 0:
-        return g1 + g2, cos
-    p1 = g1 - dot / g2.dot(g2).clamp_min(1e-12) * g2
-    p2 = g2 - dot / g1.dot(g1).clamp_min(1e-12) * g1
-    return p1 + p2, cos
-
-
-def pcgrad_backward(model, batch: dict, params: list, autocast: bool) -> tuple[torch.Tensor, dict]:
-    """Fill `params`' .grad with PCGrad of the base and extra frames' losses.
-
-    Each loss is weighted by its share of the batch, so with no conflict the step equals the plain batch-mean
-    step. Returns the batch-mean loss and stats. A batch with frames from one source only takes the plain step.
-    """
-    source = batch.pop(SOURCE_KEY)
-    n = source.shape[0]
-    grads, total, parts = [], 0.0, {}
-    for name, mask in (('base', source == 0), ('extra', source == 1)):
-        if not mask.any():
-            continue
-        with torch.autocast('cuda', dtype=torch.bfloat16, enabled=autocast):
-            loss, _ = model(subset(batch, mask))
-        share = mask.sum().item() / n
-        g = torch.autograd.grad(loss * share, params, allow_unused=True)
-        grads.append(
-            torch.cat([
-                (x if x is not None else torch.zeros_like(p)).reshape(-1) for x, p in zip(g, params, strict=True)
-            ])
-        )
-        total += loss.item() * share
-        parts[f'{name}_loss'] = loss.item()
-    if len(grads) == 2:
-        flat, cos = pcgrad(*grads)
-        parts['grad_cos'] = cos
-        parts['conflict'] = float(cos < 0)
-    else:
-        flat = grads[0]
-    offset = 0
-    for p in params:
-        k = p.numel()
-        p.grad = flat[offset : offset + k].view_as(p).to(p.dtype)
-        offset += k
-    return torch.tensor(total), parts
-
-
 class DecayBranch:
     """A decay to zero over `steps` steps from the current (stable) learning rates: `shape` "linear", or
     "1-sqrt", lr = peak * (1 - sqrt(progress)), which beats linear (Hagele et al. 2024, arXiv 2405.18392,

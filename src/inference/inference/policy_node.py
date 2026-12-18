@@ -8,7 +8,7 @@ from collections import deque
 import numpy as np
 from baxter_core_msgs.msg import DigitalIOState, EndEffectorState
 from builtin_interfaces.msg import Duration
-from geometry_msgs.msg import PoseStamped, Transform, TwistStamped, Vector3Stamped
+from geometry_msgs.msg import PoseStamped, Transform
 from moveit_msgs.msg import RobotTrajectory
 from nav_msgs.msg import Path
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -24,8 +24,6 @@ from inference.claim import Claimed
 from inference.observation import Sampled, Stamps, seconds
 from inference.runtime import Chunk, correcting
 from inference.tensor_image import to_image
-
-ATTENTION_PARTS = ('weights', 'pooled_l11', 'pooled_l12')  # inference.attention.ClsAttention.pooled
 
 
 def image_type(topic):
@@ -120,36 +118,8 @@ class PolicyNode:
         if cfg.get('steering'):
             node.create_subscription(Bool, cfg['steering'], lambda m: self._by_hand('steering', m.data), 10)
         self.chunk_pub = Claimed(node, node.create_publisher(RobotTrajectory, cfg['chunk'], 10))  # one server at a time
-        # A nudge adapter's offset of each plan (linear: position m, angular: rotation vector rad, base axes)
-        self.nudge_pub = (
-            node.create_publisher(TwistStamped, cfg['nudge'], 10)
-            if cfg.get('nudge') and getattr(policy, 'nudge', None)
-            else None
-        )
-        # A kernel adapter's evidence for each plan's offset: x the highest cosine similarity to a stored
-        # key, y s_min, z the keys within it; x <= y means the offset is exactly 0 (ttt.correctors.kernel)
-        self.similarity_pub = (
-            node.create_publisher(Vector3Stamped, cfg['nudge'] + '_similarity', 10)
-            if self.nudge_pub is not None and policy.nudge.kind == 'kernel'
-            else None
-        )
-        # The policy's observation encoding of each plan, for correctors fitted from the bag (inference.tensor_image)
         self.z_pub = node.create_publisher(Image, cfg['z'], 10) if cfg.get('z') and hasattr(policy, 'z') else None
         self.path_pub = node.create_publisher(Path, cfg['chunk'] + '_path', 10)
-        self.attention = self.attention_pubs = None
-        if cfg.get('attention') and policy.type == 'multi_task_dit':
-            from inference.attention import ClsAttention
-
-            self.attention = ClsAttention(policy.policy.observation_encoder)
-            self.attention_pubs = {
-                c: node.create_publisher(Image, f'{cfg["attention"]}/{c}', 2) for c in self.attention.cameras
-            }
-            # its raw parts, for keys fitted from the bag: <attention>/<camera>/{weights,pooled_l11,pooled_l12}
-            self.attention_part_pubs = {
-                (c, part): node.create_publisher(Image, f'{cfg["attention"]}/{c}/{part}', 10)
-                for c in self.attention.cameras
-                for part in ATTENTION_PARTS
-            }
         self.samples = deque(maxlen=2 * policy.n_obs_steps + 2)  # (time, observation), every half step
         if policy.n_obs_steps > 1:
             node.create_timer(self.dt / 2, self._sample)
@@ -291,12 +261,6 @@ class PolicyNode:
             self.last = Chunk(t + self.dt * np.arange(len(actions)), positions, rotations, actions[:, 6], t)
             self.anchor = (tcp_p, Rotation.from_quat(tcp_q))
             self._publish(t, positions, rotations, actions[:, 6])
-            if self.nudge_pub is not None:
-                self._publish_nudge(t, self.policy.nudge.offset)
-            if self.similarity_pub is not None:
-                self._publish_similarity(t, self.policy.nudge.model)
-            if self.attention is not None:
-                self._publish_attention(t)
             if self.z_pub is not None and self.policy.z is not None:
                 self.z_pub.publish(to_image(self.policy.z, Time(nanoseconds=round(t * 1e9)).to_msg()))
             if self.count % max(1, round(LOG_EVERY * self.fps / self.every)) == 0:
@@ -307,33 +271,6 @@ class PolicyNode:
                     )
                     + f'recent max {1000 * self.latency.percentile(0.99):.0f} ms ({self.dt * 1000:.0f} ms per step)'
                 )
-
-    def _publish_nudge(self, t, offset):
-        msg = TwistStamped()
-        msg.header.stamp, msg.header.frame_id = Time(nanoseconds=round(t * 1e9)).to_msg(), 'base'
-        msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z = (float(x) for x in offset[:3])
-        msg.twist.angular.x, msg.twist.angular.y, msg.twist.angular.z = (float(x) for x in offset[3:6])
-        self.nudge_pub.publish(msg)
-
-    def _publish_similarity(self, t, kernel):
-        msg = Vector3Stamped()
-        msg.header.stamp, msg.header.frame_id = Time(nanoseconds=round(t * 1e9)).to_msg(), 'base'
-        msg.vector.x, msg.vector.y, msg.vector.z = kernel.s_max, kernel.s_min, float(kernel.active)
-        self.similarity_pub.publish(msg)
-
-    def _publish_attention(self, t):
-        from inference.attention import overlay
-
-        stamp = to_stamp(t)
-        for camera, (weights, view) in self.attention.maps().items():
-            image = overlay(weights, view)
-            msg = Image(height=image.shape[0], width=image.shape[1], encoding='rgb8', step=3 * image.shape[1])
-            msg.header.stamp, msg.header.frame_id = stamp, camera
-            msg.data = image.tobytes()
-            self.attention_pubs[camera].publish(msg)
-        for camera, parts in self.attention.pooled().items():
-            for part, array in parts.items():
-                self.attention_part_pubs[camera, part].publish(to_image(array, stamp))
 
     def _publish(self, t, positions, rotations, triggers):
         stamp = to_stamp(t)
