@@ -1,4 +1,3 @@
-import time
 from pathlib import Path
 
 import cv2
@@ -95,10 +94,8 @@ class SessionScreen(BaxterScreen):
         super().__init__(node)
         self.session = session or 'Session'
         self._info = []
-        self.footer = ''  # e.g. the running recording's label, along the bottom
-        self._last = None  # the last screen's (buttons, selected, info), redrawn when the footer changes
-        self._strip = None  # the reviewed episode's cameras, one frame, drawn above the save/discard buttons
-        self._review = 0  # bumped by every screen change: a review loop runs only while it is unchanged
+        self.footer = ''
+        self._last = None
         self.model = ''
         from rclpy.qos import DurabilityPolicy, QoSProfile
         from std_msgs.msg import String
@@ -108,9 +105,7 @@ class SessionScreen(BaxterScreen):
         self.mode = ''
         node.create_subscription(String, MODE_TOPIC, lambda m: self.show_mode(m.data), qos)
 
-    numbering = None  # the recorder's next episode number in the current mode (its folder)
-    _strip = None
-    _review = 0
+    numbering = None
     model = ''
     mode = ''
 
@@ -132,11 +127,9 @@ class SessionScreen(BaxterScreen):
             self._draw(*self._last)
 
     def idle(self):
-        self._end_review()
         self._draw(('Start', 'Stop'))
 
     def recording(self):
-        self._end_review()
         self.elapsed(0)
 
     def elapsed(self, seconds: float):
@@ -148,82 +141,13 @@ class SessionScreen(BaxterScreen):
             f'Length: {length:.2f} seconds' if length is not None else None,
             f'Frames: {frames}' if frames is not None else None,
         ]
-        self._info = [i for i in info if i]  # kept on the saving/discarding screen
+        self._info = [i for i in info if i]
         self._draw(('DISCARD', 'SAVE'), info=self._info)
 
-    def review(self, bag):
-        """Loop the stopped episode's three cameras above the save/discard buttons until the next screen."""
-        import threading
-
-        self._review += 1
-        threading.Thread(target=self._loop, args=(bag, self._review), daemon=True).start()
-
-    def _end_review(self):
-        self._review += 1
-        self._strip = None
-
-    STRIP = (285, 470)  # the cameras' rows on the review screen
-    PLAY = 2  # fps: 1024x600 RGB is 1.8 MB/frame; higher rates saturate Baxter's xdisplay bridge
-    REVIEW_STEP = 1.0
-
-    def _loop(self, bag, review):
-        import rosbag2_py
-
-        from recorder.video import CAMERAS, _read
-
-        latest, frames, next_t = {}, [], None
-        try:
-            names = {
-                t.topic_metadata.name
-                for t in rosbag2_py.Info().read_metadata(str(bag), 'mcap').topics_with_message_count
-            }
-            # Left wrist, overhead, right wrist, those recorded: each camera's JPEG topic (the wrists' may be
-            # .../image/processed/compressed), never an inpainted copy.
-            cams = []
-            for cam in CAMERAS:
-                prefix = '/'.join(cam.split('/')[:3]) + '/'
-                found = sorted(
-                    n for n in names if n.startswith(prefix) and n.endswith('/compressed') and 'inpaint' not in n
-                )
-                if found:
-                    cams.append(cam if cam in found else found[0])
-            height = self.STRIP[1] - self.STRIP[0]
-            width = (self.SIZE[0] - 120 - 10 * (len(cams) - 1)) // max(len(cams), 1)
-            for topic, msg, stamp in _read(bag, cams):
-                if review != self._review:
-                    return
-                latest[topic] = msg
-                t = stamp / 1e9
-                next_t = t if next_t is None else next_t
-                if t >= next_t and len(latest) == len(cams):  # every camera's newest frame, one instant
-                    panels = []
-                    for cam in cams:
-                        im = cv2.imdecode(np.frombuffer(bytes(latest[cam].data), np.uint8), cv2.IMREAD_COLOR)
-                        scale = min(width / im.shape[1], height / im.shape[0])
-                        im = cv2.resize(im, (round(im.shape[1] * scale), round(im.shape[0] * scale)))
-                        panel = np.full((height, width, 3), 255, np.uint8)
-                        y, x = (height - im.shape[0]) // 2, (width - im.shape[1]) // 2
-                        panel[y : y + im.shape[0], x : x + im.shape[1]] = im
-                        panels.append(panel)
-                    gap = np.full((height, 10, 3), 255, np.uint8)
-                    frames.append(np.hstack([x for p in panels for x in (p, gap)][:-1]))
-                    next_t = t + self.REVIEW_STEP
-        except Exception as e:  # no cameras to show: the screen stays as it is
-            print(f'review: {e}')
-            return
-        i = 0
-        while frames and review == self._review:
-            self._strip = frames[i % len(frames)]
-            self._draw(*self._last)
-            i += 1
-            time.sleep(1 / self.PLAY)
-
     def saving(self):
-        self._end_review()
         self._draw(('DISCARD', 'SAVE'), selected='SAVE', info=self._info)
 
     def discarding(self):
-        self._end_review()
         self._draw(('DISCARD', 'SAVE'), selected='DISCARD', info=self._info)
 
     _fonts: dict = {}
@@ -257,15 +181,9 @@ class SessionScreen(BaxterScreen):
             while size > 20 and d.textlength(line, font=font(True, size)) > 440:
                 size -= 2
             d.text((964, 180 + 50 * i), line, fill='black' if i == 0 else self.GREY, font=font(True, size), anchor='ra')
-        strip = self._strip if buttons[0] == 'DISCARD' else None
-        if strip is not None:  # the review: cameras above, smaller buttons low, the info beside the episode
-            d.text((60, 245), '   '.join(info), fill=self.GREY, font=font(False, 28))
-            img.paste(Image.fromarray(cv2.cvtColor(strip, cv2.COLOR_BGR2RGB)), (60, self.STRIP[0]))
-            top, bottom = 480, 538
-        else:
-            for i, line in enumerate(info):
-                d.text((64, 270 + 60 * i), line, fill='black', font=font(True, 40))
-            top, bottom = 430, 530
+        for i, line in enumerate(info):
+            d.text((64, 270 + 60 * i), line, fill='black', font=font(True, 40))
+        top, bottom = 430, 530
         label = font(False, 44)
         for i, name in enumerate(buttons):
             box = (60 + 340 * i, top, 360 + 340 * i, bottom)

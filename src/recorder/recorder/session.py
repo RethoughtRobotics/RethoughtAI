@@ -211,8 +211,6 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             bag.stop()  # the episode ends at stop, not when it is saved or discarded
             if screen:
                 screen.decide(length, bag.frames(image_topic))
-                if hasattr(screen, 'review'):
-                    screen.review(bag._dir)
             _set_title(episode, 'save or discard?')
             click.echo(f'[episode {episode:03d}] Stopped: save or discard.')
 
