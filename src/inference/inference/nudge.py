@@ -124,7 +124,7 @@ class _Kernel:
 
 class _EvidenceGate:
     """Whether a kernel's offset applies: the evidence that the episode is in a corrected situation
-    rather than one the policy's demonstrations cover (reports 2026-10-28 evidence gate). A frame's
+    rather than one covered by the base demonstrations. A frame's
     evidence is dim (log r_demo - log r_corrected), r the distance to the k-th nearest demonstration or
     corrected frame in a whitened PCA space of z without its state (a k-nearest-neighbour density
     ratio); summed over the episode (Wald's sequential test), the gate is open while the sum exceeds

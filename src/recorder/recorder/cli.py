@@ -127,7 +127,7 @@ def video(bag, out, episode, arm, match):
 
     \b
     Examples:
-      record_cli video data/rollouts/20261210_000307_real_PepsiBox ~/Downloads/run.mp4 --episode 3
+      record_cli video data/rollouts/<rollout_bag> ~/Downloads/run.mp4 --episode 3
     """
     from recorder.video import render
 

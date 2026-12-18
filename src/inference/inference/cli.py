@@ -225,9 +225,9 @@ def serve(
 
     \b
     Examples:
-      inference serve baxter.yaml --model andnetdeboer/ACT_20261007-2113_ckpt010000
-      inference serve baxter.yaml --model models/vita_X/step-30000 --adapter adapters/t1 --alpha 0.5
-      inference serve baxter_bimanual.yaml --model models/<sweep checkpoint> --replay data/bags/<demo>
+      inference serve baxter.yaml --model <user>/<checkpoint_repo>
+      inference serve baxter.yaml --model models/<run>/step-30000 --adapter adapters/t1 --alpha 0.5
+      inference serve baxter_bimanual.yaml --model models/<checkpoint> --replay data/bags/<demo>
     """
     if alpha is not None and not adapter:
         raise click.UsageError('--alpha needs --adapter')
@@ -359,8 +359,8 @@ def run(config, episode, model, start_at, player, revision, bag):
 
     \b
     Examples:
-      inference run baxter.yaml --replay recorder/data/CupToContainer/episode_042
-      inference run baxter.yaml --model andnetdeboer/ACT_20261007-2113_ckpt010000
+      inference run baxter.yaml --replay recorder/data/<Session>/episode_042
+      inference run baxter.yaml --model <user>/<checkpoint_repo>
       inference run baxter.yaml --replay data/bags/<kinesthetic demo> --model models/<checkpoint>
     """
     if episode is None and model is None:

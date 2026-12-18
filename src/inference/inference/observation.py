@@ -5,7 +5,7 @@ Every input is given a content time, when it was true, on the node's clock, from
 - A stamp near the receive time is on this clock already (the third-eye RealSense, the teleop's TCP) and
   is used as is: receive minus stamp is the input's age.
 - A stamp far from it is on another clock: Baxter stamps its cameras, joint states and torques on its own
-  clock, which the bridge passes through unchanged (13.9 years off in the 2026-11-05 bags). The clock gap is
+  clock, which the bridge passes through unchanged. The clock gap is
   estimated as the smallest receive minus stamp seen over a window, the one-way lower bound, and the stamp
   moved by it. The residual age is then the transport jitter above that minimum, not the full delay; the
   minimum itself (about 10 ms through the bridge) cannot be seen from one side.
@@ -13,7 +13,7 @@ Every input is given a content time, when it was true, on the node's clock, from
 The observation time is the oldest camera's content time, as UMI aligns every stream to its slowest sensor,
 and the state is the TCP and joints sampled nearest that time, so image and state describe one instant. The
 plan's due times and anchor follow from it, which holds wherever the policy runs: the observation is stamped
-here, on the robot PC, whether the network is local or a server on lamb.
+here, on the robot PC, whether the network is local or remote.
 """
 
 from collections import deque

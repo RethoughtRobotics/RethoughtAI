@@ -12,16 +12,14 @@ OBS_HISTORY = {'multi_task_dit'}
 
 def raw_state(tcp_p, tcp_q, gripper, joints):
     """The dataset's 15-D state as exported (lerobot_export): TCP position, quaternion [x y z w],
-    gripper, 7 joints. The quaternion takes the sign with qy >= 0, as every recorded frame has it (the
-    gripper points down: qy 0.87 .. 1 in BlueCupToContainer)."""
+    gripper, 7 joints. The quaternion takes the sign with qy >= 0, matching typical downward-pointing grippers."""
     q = np.asarray(tcp_q, dtype=np.float64)
     return np.concatenate([tcp_p, -q if q[1] < 0 else q, [gripper], joints]).astype(np.float32)
 
 
 def letterbox(image, height, width):
-    """(H, W, 3) uint8 image scaled to fit (height, width), keeping its aspect, centred on black: how
-    BlueCupToContainer's 224 x 224 frames were made from the cameras' (mean error 0.006 against them).
-    An image already at (height, width), the checkpoints trained at camera resolution, is unchanged."""
+    """(H, W, 3) uint8 image scaled to fit (height, width), keeping its aspect ratio, centered on black.
+    An image already at (height, width) is unchanged."""
     h, w = image.shape[:2]
     if (h, w) == (height, width):
         return image
@@ -208,7 +206,7 @@ def train_config(model, revision=None):
 
 def trained_lead(model, revision=None):
     """The training dataset's name if its labels already lead the TCP (an export's `_lead<N>ms`
-    variant, e.g. BlueCupRedContainer_kin_lead640ms), else None: a run-time lead would add to it."""
+    variant), else None: a run-time lead would add to it."""
     import re
 
     train = train_config(model, revision)
@@ -411,9 +409,9 @@ class LeRobotPolicy:
         cfg.device, cfg.pretrained_path = device, path
         for key, value in (overrides or {}).items():  # e.g. num_steps: fewer flow steps, less latency
             setattr(cfg, key, value)
-        # Cameras of different shapes, which a policy resizes to one itself (MultiTask DiT's
-        # image_resize_shape, by a newer LeRobot): this one requires them equal, so they get that shape
-        # here, stretched as the policy would. Equal shapes keep their letterbox (BlueCupToContainer).
+        # Cameras of different shapes, which a policy resizes to one itself (e.g.
+        # image_resize_shape): equalize shapes here when the policy expects matching camera dimensions.
+        # Equal shapes keep their existing framing.
         # A checkpoint trained with image_resize_pad (aspect kept, padded after normalization) gets its
         # frames at camera size: the policy pads them itself, as in training; a stretch here would show it
         # shapes it never saw.

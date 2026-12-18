@@ -92,8 +92,7 @@ def adapt(config, sessions, output, hub_repo):
     show_default=True,
     type=(float, float),
     help='DISTANCE ANGLE (m, deg): start each episode just before its TCP first moves that far, so a policy never learns'
-    ' the wait at the start (always on: a Move_The_Pepsi_Box export without it gave a policy that waited at home);'
-    ' 0 0 keeps every frame',
+    ' the idle wait at the start; 0 0 keeps every frame',
 )
 @click.option(
     '--trim-still',
@@ -153,11 +152,11 @@ def lerobot(
 
     \b
     Examples:
-      adapt lerobot recorder/data/CupToContainer --repo-id andnetdeboer/CupToContainer \\
-          --task "Pick up the blue cup and place it in the red container"
-      adapt lerobot recorder/data/SweepTrash_Kin --repo-id andnetdeboer/SweepTrash_Kin \\
-          --arms left,right --labels measured --no-gripper --task "Sweep the trash into the dustpan and empty it into the bin"
-      adapt lerobot recorder/data/SweepCubesCorrections ... --watch     # while recording; Ctrl+C at the end
+      adapt lerobot recorder/data/<Session> --repo-id <user>/<dataset> \\
+          --task "Pick up the object and place it in the target"
+      adapt lerobot recorder/data/<BimanualSession> --repo-id <user>/<dataset> \\
+          --arms left,right --labels measured --no-gripper --task "<task prompt>"
+      adapt lerobot recorder/data/<CorrectionsSession> ... --watch  # while recording; Ctrl+C at the end
     """
     from adapter.lerobot_export import export
 
@@ -210,8 +209,8 @@ def corrections(bags, out, arm, min_duration, whole):
 
     \b
     Examples:
-      adapt corrections ../data/rollouts/20261021_165656_real_vr_takeover --out recorder/data/BlueCup_corrections
-      adapt lerobot recorder/data/BlueCup_corrections --labels goal --repo-id ... --task ...
+      adapt corrections ../data/rollouts/<rollout_bag> --out recorder/data/<session>_corrections
+      adapt lerobot recorder/data/<session>_corrections --labels goal --repo-id ... --task ...
     """
     from adapter.corrections import extract
 
