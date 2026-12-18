@@ -161,8 +161,14 @@ def lerobot(
     from adapter.lerobot_export import export
 
     cfg = yaml.safe_load(Path(config).read_text())
-    cameras = {i['topic']: i['key'].removeprefix('observation.images.') for i in cfg['topics']['images']}
-    capture_time = [i['topic'] for i in cfg['topics']['images'] if i.get('time') == 'capture']
+    cameras = {
+        i.get('export_topic', i['topic']): i['key'].removeprefix('observation.images.') for i in cfg['topics']['images']
+    }
+    capture_time = [
+        i.get('export_topic', i['topic'])
+        for i in cfg['topics']['images']
+        if (i.get('export_time') or i.get('time')) == 'capture'
+    ]
     arm, fps = cfg['inference']['arm'], cfg['inference']['fps']
     arms = arms.split(',') if arms else [arm]
     others = {'left', 'right'} - set(arms)

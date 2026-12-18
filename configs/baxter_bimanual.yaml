@@ -1,12 +1,14 @@
 ---
-# Two-arm deployment. Pose-only checkpoints (the sweep): teleop --both --policy --no-gripper. Checkpoints with
-# grippers (30-D state, 16-D actions): teleop --both --policy, which commands each gripper from its trigger topic.
+# Bimanual Baxter robot config for recording, dataset export, and policy deployment.
 robot: baxter
 topics:
   images:
     - {topic: /cameras/left_hand_camera/image/processed, key: observation.images.left}
     - {topic: /cameras/right_hand_camera/image/processed, key: observation.images.right}
-    - {topic: /cameras/third_eye/color/image_raw, key: observation.images.third_eye}
+    - topic: /cameras/third_eye/color/image_raw
+      export_topic: /cameras/third_eye/color/image_raw_inpainted/compressed
+      export_time: capture
+      key: observation.images.third_eye
 trigger:
   light:
     topic: /robot/digital_io/command
@@ -24,50 +26,42 @@ inference:
   home: /vive/right/b_button
   entry_ramp: 1.0
   chunk_size: 32
-  task: Sweep the trash into the dustpan and empty it into the bin  # only if a checkpoint's dataset tasks are unreadable
+  task: ''
   arms:
     left:
       tcp: /teleop/left/tcp
       target: /policy/left/target
-      path: /policy/left/path  # timed plan per step, for the teleop's --input trajectory (feedforward)
-      trigger: /policy/left/trigger  # the gripper plan of a checkpoint with grippers; pose-only: nothing published
+      path: /policy/left/path
+      trigger: /policy/left/trigger
       home: /vive/right/b_button
       cuff: /robot/digital_io/left_lower_cuff/state
-      steering: /teleop/left/steering  # BaxterSDK --steer or --stiffness: a squeeze is no correction
-      offset: [0.0, 0.0, 0.0]  # optional XYZ offset (m) applied to the arm's plan in base frame
+      offset: [0.0, 0.0, 0.0]
     right:
       tcp: /teleop/right/tcp
       target: /policy/right/target
-      path: /policy/right/path  # timed plan per step, for the teleop's --input trajectory (feedforward)
+      path: /policy/right/path
       trigger: /policy/right/trigger
       home: /vive/left/b_button
       cuff: /robot/digital_io/right_lower_cuff/state
-      steering: /teleop/right/steering  # BaxterSDK --steer or --stiffness: a squeeze is no correction
   deadman:
     topic: /libsurvive/joy
     frame_id: LHR-12D31191
     button: 17
     alive: /vive/right/target
-  plan_released: true  # the server plans on while released and during corrections (recorded, not played)
-  episodes:  # the right thumbstick held `hold` s: north start, south stop, east save, west discard (as baxter.yaml)
+  plan_released: true
+  episodes:
     stick: /vive/right/thumbstick
     hold: 1.0
-    topic: /policy/both/episode  # {"episode": N, "event": ...} into the bag; adapt corrections reads it
-    screen: true  # Baxter's head display, the recorder's session screens
+    topic: /policy/both/episode
+    screen: true
     session: Policy rollout
   policies:
     smolvla_bimanual:
-      # One-shot chunk execution from one observation (no inpainting).
       every: 16
       merge: {type: latest}
       overrides: {num_steps: 10}
     multi_task_dit_bimanual:
-      # Replan every 20 steps with inpainting so each chunk continues the one playing:
-      # a stroke runs most of its length before the next plan takes over without re-accelerating
-      # prematurely or overshooting at the tail. A _lead<N>ms dataset already leads its labels, so no
-      # run-time lead is added.
-      every: 20
+      every: 8
       merge: {type: latest}
-      overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations
-      # inpaint: each chunk continues the one playing (inference/inpaint.py), for the teleop's plan input
+      overrides: {num_inference_steps: 10, n_action_steps: 31}
       inpaint: true

@@ -35,12 +35,14 @@ def exclude_topics(config: dict, patterns: tuple[str, ...]) -> dict:
 
 def all_topics(config: dict) -> list[str]:
     t = config['topics']
-    return (
-        [recording_topic(config, i['topic']) for i in t['images']]
-        + [s['topic'] for s in t['state']]
-        + t.get('extra', [])
-        + t.get('operator', [])
-    )
+    image_topics = []
+    for i in t['images']:
+        for raw in (i['topic'], i.get('export_topic')):
+            if raw:
+                rec = recording_topic(config, raw)
+                if rec not in image_topics:
+                    image_topics.append(rec)
+    return image_topics + [s['topic'] for s in t['state']] + t.get('extra', []) + t.get('operator', [])
 
 
 @click.group()

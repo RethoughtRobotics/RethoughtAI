@@ -1,14 +1,12 @@
 ---
-# Live training (scripts/live_train): what every task shares. The task itself is typed in the window; each session's
-# folder (recorder/data/SESSION) keeps its session.json and, per trainer run, the exact settings it started with.
-root: /media/andnetdeboer/writable/sessions/live  # bags and logs go to ROOT/SESSION_<date>/
-serve_config: configs/baxter_bimanual_crate.yaml  # the bimanual DiT's serving (the window sets the prompt)
-trainer_on: lab  # server.yaml's GPU machine
+# Shared defaults for live continual-correction training (scripts/live_train).
+root: /media/andnetdeboer/writable/sessions/live
+serve_config: configs/baxter_bimanual.yaml
+trainer_on: lab
 trainer_gpu: 1
 trainer_recipe: training/fast.yaml
-# training/run.py --set KEY=VALUE for a fresh live trainer. Its first episode sets the normalization.
 trainer_set:
-  dataset: andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted  # its shapes only: train_episodes 1
+  dataset: andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted
   revision: aa92905e1bd650d96ae8f48dd4951140e52eeddb
   train.decay_at: '[]'
   train.train_episodes: 1
@@ -16,8 +14,6 @@ trainer_set:
   train.replay: 0.0
   train.warmup_steps: 500
   train.save_freq: 500
-  # 12 DataLoader workers keep up with the GPU on this recipe (torch.profiler: 0.2 ms of loader wait a step; 8
-  # left 15 ms)
   train.num_workers: 12
   train.live_nonstop: true
   train.live_dir: $RUN_DIR/live
