@@ -1221,12 +1221,15 @@ class App:
         if not cards:
             return c.create_text(8, 10, text=f'{tr.name}: no reading', anchor='nw', font=FONT, fill=DIM)
         width = max(int(c.winfo_width()), int(c['width'])) - 12
+        sps = (tr.status or {}).get('steps_per_s')
         for i, (index, util, used, total, uuid) in enumerate(cards):
             y, util, used, total = 6 + i * 54, float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
+            is_mine = index == str(self.cfg['trainer_gpu'])
+            rate = f'  {sps:.1f} st/s' if (is_mine and sps) else ''
             c.create_text(
                 6,
                 y,
-                text=f'GPU {index}{"*" if index == str(self.cfg["trainer_gpu"]) else ""} ({apps.count(uuid)}p)',
+                text=f'GPU {index}{"*" if is_mine else ""} ({apps.count(uuid)}p){rate}',
                 anchor='nw',
                 font=MONO,
             )
