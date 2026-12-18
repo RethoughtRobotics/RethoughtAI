@@ -65,10 +65,9 @@ def calls(log):
 @pytest.mark.parametrize(
     'model,args,expected_config',
     [
-        ('vita_SweepTrash_Kin', [], 'configs/baxter_bimanual.yaml'),
-        ('vita_SweepTrash_Kin', ['--config', 'configs/baxter.yaml'], 'configs/baxter.yaml'),
-        ('vita_SweepTrash_Kin', ['--config', 'configs/custom controls.yaml'], 'configs/custom controls.yaml'),
-        ('vita_demo', [], 'configs/baxter.yaml'),
+        ('multi_task_dit_demo', [], 'configs/baxter.yaml'),
+        ('multi_task_dit_demo', ['--config', 'configs/baxter.yaml'], 'configs/baxter.yaml'),
+        ('multi_task_dit_demo', ['--config', 'configs/custom controls.yaml'], 'configs/custom controls.yaml'),
     ],
 )
 def test_launcher_config_selected_before_env_and_preflight(sandbox, model, args, expected_config):
@@ -101,9 +100,9 @@ def test_launcher_config_selected_before_env_and_preflight(sandbox, model, args,
 @pytest.mark.parametrize(
     'config,expected',
     [
-        (None, [LEFT_ENGAGE, LEFT_HOME, '']),
-        ('baxter.yaml', [LEFT_ENGAGE, LEFT_HOME, '']),
-        ('baxter_bimanual.yaml', [BOTH_ENGAGE, LEFT_HOME, RIGHT_HOME]),
+        (None, [BOTH_ENGAGE, LEFT_HOME, RIGHT_HOME]),
+        ('baxter.yaml', [BOTH_ENGAGE, LEFT_HOME, RIGHT_HOME]),
+        ('single_left.yaml', [LEFT_ENGAGE, LEFT_HOME, '']),
         ('duplicate.yaml', [BOTH_ENGAGE, LEFT_HOME, '']),
     ],
 )
@@ -113,8 +112,10 @@ def test_actual_env_config_extraction_without_ros_setup(sandbox, config, expecte
     launch.mkdir()
     configs = root / 'configs'
     configs.mkdir()
-    for name in ('baxter.yaml', 'baxter_bimanual.yaml'):
-        shutil.copyfile(ROOT / 'configs' / name, configs / name)
+    shutil.copyfile(ROOT / 'configs' / 'baxter.yaml', configs / 'baxter.yaml')
+    (configs / 'single_left.yaml').write_text(
+        f'inference:\n  arm: left\n  engage: {LEFT_ENGAGE}\n  home: {LEFT_HOME}\n'
+    )
     (configs / 'duplicate.yaml').write_text(
         'inference:\n'
         '  arm: both\n'

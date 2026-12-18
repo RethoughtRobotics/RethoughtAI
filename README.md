@@ -60,16 +60,13 @@ scripts/run_inference --model <user>/<model>
 scripts/start
 ```
 
-`scripts/stop` holds the arm and `scripts/home` sends it home. For two arms, use `run_teleop.sh --both --policy` and pass `--config configs/baxter_bimanual.yaml`.
+`scripts/stop` holds the arms and `scripts/home` sends them home. Set `inference.arm` in `configs/baxter.yaml` to `both` (default), `left`, or `right` (or pass `--arm left|right|both` to `inference`).
 
 ## Configs
 
 | Robot | Config |
 |---|---|
-| Baxter, one arm | [configs/baxter.yaml](configs/baxter.yaml) |
-| Baxter, two arms | [configs/baxter_bimanual.yaml](configs/baxter_bimanual.yaml) |
-| Sawyer | [configs/sawyer.yaml](configs/sawyer.yaml) |
-| Any ROS 2 robot | [configs/generic.yaml](configs/generic.yaml) |
+| Baxter (`arm: both` default, or `left` / `right`) | [configs/baxter.yaml](configs/baxter.yaml) |
 
 ## License
 

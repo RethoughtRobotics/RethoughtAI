@@ -1,5 +1,6 @@
 ---
-# Single-arm Baxter robot config for recording, visualization, and policy deployment.
+# Single-source Baxter robot config for recording, export, and policy deployment.
+# Set inference.arm to 'both' (default), 'left', or 'right'.
 robot: baxter
 
 topics:
@@ -9,6 +10,8 @@ topics:
     - topic: /cameras/right_hand_camera/image/processed
       key: observation.images.right
     - topic: /cameras/third_eye/color/image_raw
+      export_topic: /cameras/third_eye/color/image_raw_inpainted/compressed
+      export_time: capture
       key: observation.images.third_eye
   state:
     - topic: /robot/joint_states
@@ -57,10 +60,10 @@ topics:
     - /robot/sonar/head_sonar/state
     - /cameras/third_eye/aligned_depth_to_color/image_raw/compressedDepth
     - /cameras/third_eye/aligned_depth_to_color/camera_info
-    - /cameras/third_eye/color/image_raw_inpainted/compressed
     - /cameras/third_eye/color/image_raw_inpainted_mask/compressed
     - /policy/both/chunk
     - /policy/both/engaged
+    - /policy/both/episode
     - /policy/model
     - /policy/left/chunk
     - /policy/left/engaged
@@ -162,35 +165,51 @@ recording:
   image_transport: compressed
 
 inference:
-  arm: left
+  arm: both  # left, right, or both
   fps: 25
   publish_rate: 100
-  tcp: /teleop/left/tcp
-  target: /policy/left/target
-  path: /policy/left/path
-  trigger: /policy/left/trigger
-  engage: /policy/left/engage
-  engaged: /policy/left/engaged
-  home: /vive/right/b_button
-  cuff: /robot/digital_io/left_lower_cuff/state
-  gripper_command: /robot/end_effector/left_gripper/command
+  max_tcp_skew: 0.1
+  entry_ramp: 1.0
   resume_ramp: 1.0
-  chunk: /policy/left/chunk
-  episodes:
-    stick: /vive/right/thumbstick
-    hold: 1.0
-    topic: /policy/left/episode
-    screen: true
-    session: Policy rollout
-  z: /policy/left/z
   joint_states: /robot/joint_states
-  gripper: /robot/end_effector/left_gripper/state
+  chunk: /policy/both/chunk
+  engage: /policy/both/engage
+  engaged: /policy/both/engaged
+  home: /vive/right/b_button
   task: ''
+  arms:
+    left:
+      tcp: /teleop/left/tcp
+      target: /policy/left/target
+      path: /policy/left/path
+      trigger: /policy/left/trigger
+      home: /vive/right/b_button
+      cuff: /robot/digital_io/left_lower_cuff/state
+      gripper: /robot/end_effector/left_gripper/state
+      gripper_command: /robot/end_effector/left_gripper/command
+      offset: [0.0, 0.0, 0.0]
+    right:
+      tcp: /teleop/right/tcp
+      target: /policy/right/target
+      path: /policy/right/path
+      trigger: /policy/right/trigger
+      home: /vive/left/b_button
+      cuff: /robot/digital_io/right_lower_cuff/state
+      gripper: /robot/end_effector/right_gripper/state
+      gripper_command: /robot/end_effector/right_gripper/command
+      offset: [0.0, 0.0, 0.0]
   deadman:
     topic: /libsurvive/joy
     frame_id: LHR-12D31191
     button: 17
     alive: /vive/right/target
+  plan_released: true
+  episodes:
+    stick: /vive/right/thumbstick
+    hold: 1.0
+    topic: /policy/both/episode
+    screen: true
+    session: Policy rollout
   policies:
     smolvla:
       every: 10
@@ -204,6 +223,15 @@ inference:
       every: 4
       merge: {type: ensemble, coeff: -0.05}
       overrides: {num_inference_steps: 10, n_action_steps: 31}
-  chunk_size: 100
+    smolvla_bimanual:
+      every: 16
+      merge: {type: latest}
+      overrides: {num_steps: 10}
+    multi_task_dit_bimanual:
+      every: 8
+      merge: {type: latest}
+      overrides: {num_inference_steps: 10, n_action_steps: 31}
+      inpaint: true
+  chunk_size: 32
   n_action_steps: 1
   temporal_ensemble_coeff: 0.01

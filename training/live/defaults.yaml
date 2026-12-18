@@ -1,7 +1,7 @@
 ---
 # Shared defaults for live continual-correction training (scripts/live_train).
 root: /media/andnetdeboer/writable/sessions/live
-serve_config: configs/baxter_bimanual.yaml
+serve_config: configs/baxter.yaml
 trainer_on: lab
 trainer_gpu: 1
 trainer_recipe: training/fast.yaml
