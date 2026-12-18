@@ -19,8 +19,8 @@ from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoi
 
 from adapter.lerobot_export import JOINTS, image_rgb
 from adapter.pose6d import message_layout
-from inference.claim import Claimed
 from inference.inpaint import soft_mask
+from inference.lease import LeasedPublisher
 
 BLEND = 8  # steps over which a fresh plan leaves the arms' poses for the model's own
 STALE = 0.5
@@ -170,7 +170,7 @@ class PolicyNode:
         node.create_subscription(JointState, cfg['joint_states'], self._on_joints, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         node.create_subscription(Bool, cfg['engaged'], self._on_engaged, latched)
-        self.chunk_pub = Claimed(node, node.create_publisher(RobotTrajectory, cfg['chunk'], 10))
+        self.chunk_pub = LeasedPublisher(node, node.create_publisher(RobotTrajectory, cfg['chunk'], 10))
         if self.n_obs_steps > 1:
             node.create_timer(self.dt / 2, self._sample)
         self.worker = threading.Thread(target=self._run, daemon=True, name='policy-worker')

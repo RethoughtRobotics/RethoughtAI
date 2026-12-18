@@ -14,7 +14,7 @@ from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Bool, Empty, String
 
 from adapter.lerobot_export import JOINTS
-from inference.claim import CLAIM, CLAIM_TOPIC
+from inference.lease import LEASE_ID, LEASE_TOPIC
 from inference.policy_node import BLEND, STALE
 from inference.policy_node import PolicyNode as BimanualPolicyNode
 
@@ -47,7 +47,7 @@ class FakeNode:
         return callback
 
     def create_publisher(self, cls, topic, qos):
-        assert (cls, topic) in ((RobotTrajectory, CFG['chunk']), (String, CLAIM_TOPIC))
+        assert (cls, topic) in ((RobotTrajectory, CFG['chunk']), (String, LEASE_TOPIC))
         self.publishers[topic] = []
         return SimpleNamespace(publish=lambda msg: self.publishers[topic].append(deepcopy(msg)))
 
@@ -141,10 +141,10 @@ def test_construction_subscriptions_and_only_one_pose_chunk_publisher(make):
         *(c['topic'] for c in IMAGES),
         CFG['joint_states'],
         CFG['engaged'],
-        CLAIM_TOPIC,
+        LEASE_TOPIC,
         *(CFG['arms'][arm][key] for arm in ARMS for key in ('tcp', 'cuff', 'home')),
     }
-    assert set(node.publishers) == {CFG['chunk'], CLAIM_TOPIC}
+    assert set(node.publishers) == {CFG['chunk'], LEASE_TOPIC}
     assert node.qos[CFG['engaged']].durability == DurabilityPolicy.TRANSIENT_LOCAL
     assert not any('gripper' in topic for topic in (*node.subscriptions, *node.publishers))
     assert node.types[CFG['joint_states']] is JointState
@@ -278,7 +278,7 @@ def test_absolute_two_transform_chunks_normalized_and_matching_headers(make):
     msg = node.publishers[CFG['chunk']][0]
     joint, multi = msg.joint_trajectory, msg.multi_dof_joint_trajectory
     assert joint.header.stamp == multi.header.stamp and multi.header.frame_id == 'base' and joint.header.stamp.sec == 10
-    assert joint.header.frame_id == CLAIM  # the sender: the runtime plays only the newest claim's chunks
+    assert joint.header.frame_id == LEASE_ID
     assert not joint.points and not joint.joint_names
     assert list(multi.joint_names) == ['left_tcp', 'right_tcp']
     for k, point in enumerate(multi.points):
@@ -611,12 +611,12 @@ def test_only_the_newest_server_publishes_chunks(make):
     msg = RobotTrajectory()
     server.chunk_pub.publish(msg)
     assert len(node.publishers[CFG['chunk']]) == 1
-    older = f'{float(CLAIM.split()[0]) - 5:.6f} sheep 1'
-    node.send(CLAIM_TOPIC, String(data=older))
+    older = f'{float(LEASE_ID.split()[0]) - 5:.6f} host-a 1'
+    node.send(LEASE_TOPIC, String(data=older))
     server.chunk_pub.publish(msg)
     assert len(node.publishers[CFG['chunk']]) == 2
-    newer = f'{float(CLAIM.split()[0]) + 5:.6f} lamb 2'
-    node.send(CLAIM_TOPIC, String(data=newer))
+    newer = f'{float(LEASE_ID.split()[0]) + 5:.6f} host-b 2'
+    node.send(LEASE_TOPIC, String(data=newer))
     server.chunk_pub.publish(msg)
     assert len(node.publishers[CFG['chunk']]) == 2
 
@@ -727,11 +727,11 @@ def test_after_a_squeeze_the_plan_turns_to_start_at_the_wrist_as_the_hand_left_i
     assert (planned.inv() * moved).magnitude() < 1e-6 or len(known) == 1
 
 
-def test_a_runtime_plays_only_chunks_from_the_newest_claim():
-    """One source of chunks however many servers run: an old server without a claim, or an older claim, is ignored."""
+def test_a_runtime_plays_only_chunks_from_the_newest_lease():
+    """Only chunks stamped with the newest lease are accepted."""
     import types
 
-    from inference.claim import Owner, stamp
+    from inference.lease import LeaseGuard, stamp
 
     def chunk(sender):
         return types.SimpleNamespace(
@@ -741,11 +741,11 @@ def test_a_runtime_plays_only_chunks_from_the_newest_claim():
     node = types.SimpleNamespace(
         create_subscription=lambda *a, **k: None, get_logger=lambda: types.SimpleNamespace(warning=lambda text: None)
     )
-    owner = Owner(node)
-    assert not owner.accepts(chunk(CLAIM))  # no claim seen yet
-    owner.claims |= {'1.0 sheep 7', CLAIM}
-    assert owner.accepts(stamp(chunk('base')))  # this process's own, stamped
-    assert not owner.accepts(chunk('base'))  # a server from before claims
-    assert not owner.accepts(chunk('1.0 sheep 7'))  # an older claim
-    owner.claims.add('9999999999.0 lamb 8')
-    assert not owner.accepts(chunk(CLAIM))  # a newer server took the robot
+    guard = LeaseGuard(node)
+    assert not guard.accepts(chunk(LEASE_ID))
+    guard.leases |= {'1.0 host-a 7', LEASE_ID}
+    assert guard.accepts(stamp(chunk('base')))
+    assert not guard.accepts(chunk('base'))
+    assert not guard.accepts(chunk('1.0 host-a 7'))
+    guard.leases.add('9999999999.0 host-b 8')
+    assert not guard.accepts(chunk(LEASE_ID))

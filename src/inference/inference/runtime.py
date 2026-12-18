@@ -25,7 +25,7 @@ from .arm_channel import (
     check_merge,
     continuous,
 )
-from .claim import Owner
+from .lease import LeaseGuard
 
 __all__ = [
     'APPROACH_SPEED',
@@ -126,7 +126,7 @@ class Runtime:
         if deadman.get('alive'):
             node.create_subscription(PoseStamped, deadman['alive'], lambda msg: setattr(self, 'alive', self._now()), 10)
         node.create_subscription(RobotTrajectory, cfg['chunk'], self._on_chunk, 10)
-        self.source = Owner(node)
+        self.source = LeaseGuard(node)
         node.create_service(SetBool, cfg['engage'], self._on_engage)
         node.create_timer(1.0 / float(cfg['publish_rate']), self._tick)
         self._announce()
