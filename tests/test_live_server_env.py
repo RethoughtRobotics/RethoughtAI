@@ -47,3 +47,22 @@ def test_server_env_noop_for_local_trainer(tmp_path, monkeypatch):
     monkeypatch.delenv('RAI_SERVER_SETTINGS', raising=False)
     app = _make_app(tmp_path, is_local=True)
     assert 'RAI_SERVER_SETTINGS' not in app._server_env()
+
+
+def test_server_env_fills_defaults_for_minimal_single_gpu_server_yaml(tmp_path, monkeypatch):
+    from training import live
+
+    monkeypatch.setattr(live, 'AI', tmp_path)
+    (tmp_path / 'server.yaml').write_text(
+        yaml.safe_dump({'training': {'host': 'trainer.example.com', 'root': '/data'}})
+    )
+    app = _make_app(tmp_path, gpu_text='0, 50 %, 8000 MiB, 24000 MiB, GPU-aaa\n', trainer_gpu=0)
+
+    app._server_env()
+    overlay = yaml.safe_load((tmp_path / 'run' / 'server.yaml').read_text())
+    assert overlay['host'] == 'trainer.example.com'
+    assert overlay['models'] == '/data/rai_train'
+    assert overlay['gpu'] == 0
+    assert overlay['repo'] == '~/rethought_ai'
+    assert overlay['tunnel_port'] == 47447
+    assert overlay['router_port'] == 7447

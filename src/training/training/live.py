@@ -676,6 +676,11 @@ class App:
             srv_cfg = yaml.safe_load((AI / 'server.yaml').read_text()) or {}
             srv_cfg['host'] = self.trainer.host
             srv_cfg['models'] = self.trainer.root
+            srv_cfg.setdefault('repo', '~/rethought_ai')
+            srv_cfg.setdefault('gpu', int(self.cfg['trainer_gpu']))
+            srv_cfg.setdefault('tunnel_port', 47447)
+            srv_cfg.setdefault('router_port', 7447)
+            srv_cfg.setdefault('clock_tolerance', 0.05)
             gpu_ids = [ln.split(',')[0].strip() for ln in self.trainer.gpu.splitlines() if ln.count(',') == 4]
             other = [g for g in gpu_ids if g != str(self.cfg['trainer_gpu'])]
             if other:
