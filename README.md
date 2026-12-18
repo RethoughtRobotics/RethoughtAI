@@ -93,10 +93,10 @@ Every run writes its immutable trace to `training/history/<run>/meta.json`. See 
 
 ### 5. Deploy
 
-Start Baxter in policy mode via `baxter_bringup`, then launch the policy server and runtime:
+Start Baxter bringup, then launch the policy server and runtime:
 
 ```bash
-ros2 launch baxter_bringup robot.launch.py mode:=policy arm:=both
+ros2 launch baxter_bringup robot.launch.py
 scripts/run_inference --model <user>/<model>
 scripts/start
 ```
