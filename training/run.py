@@ -191,9 +191,11 @@ def job_script(
 # Training job {run}: written by rethought_ai training/run.py; meta.json beside it is its record.
 set -uo pipefail
 {chr(10).join(setup)}
-# The one environment (rethought_ai uv.lock, train group), brought to the lock before training: `--check` reads
-# decord's cp36 wheel as changed even right after a build, so it can never pass.
-(cd {env} && {uv} sync --frozen --no-install-project --no-dev --group train) || exit 3
+# The one environment (rethought_ai uv.lock, train group), built by `start` on the login side and marked .ready.
+# The job only uses it: on a cluster, compute nodes can see a different system Python than the login node, and a
+# `uv sync` there recreates the shared venv (it needs git for the fork, which compute nodes may lack, and parallel
+# jobs then tear it down under each other).
+[ -e {env}/.ready ] || {{ echo "environment {env} is not built: run training/run.py start again"; exit 3; }}
 export PATH={env}/.venv/bin:$PATH PYTHONUNBUFFERED=1
 export LD_LIBRARY_PATH={env}/.venv/lib/python3.12/site-packages/nvidia/npp/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}
 python -c "import torch, transformers, lerobot; print('environment:', 'torch', torch.__version__, 'transformers', transformers.__version__)"
