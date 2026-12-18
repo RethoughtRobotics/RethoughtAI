@@ -32,8 +32,9 @@ def test_an_update_recipe_keeps_its_fixed_weight():
     assert '--corrections_weight 2' in ' '.join(command)
 
 
-def test_the_job_brings_the_environment_to_the_lock_before_training():
+def test_the_job_uses_the_prebuilt_environment_without_syncing():
     recipe = yaml.safe_load((ROOT / 'training' / 'round.yaml').read_text())
     script, _ = command_of(recipe)
-    line = next(line for line in script.splitlines() if 'sync --frozen' in line)
-    assert '--check' not in line and line.endswith('|| exit 3')
+    code_lines = [line for line in script.splitlines() if not line.lstrip().startswith('#')]
+    assert not any('uv sync' in line or 'sync --frozen' in line for line in code_lines)
+    assert any('.ready' in line and 'exit 3' in line for line in code_lines)
