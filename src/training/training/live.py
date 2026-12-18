@@ -421,6 +421,48 @@ def theme(root):
     style.configure('TCombobox', fieldbackground=PANEL, padding=1)
 
 
+def tip(widget, text: str) -> None:
+    """Classic hover tooltip with a short delay."""
+    state = {'job': None, 'win': None}
+
+    def hide(_=None):
+        if state['job'] is not None:
+            widget.after_cancel(state['job'])
+            state['job'] = None
+        if state['win'] is not None:
+            state['win'].destroy()
+            state['win'] = None
+
+    def show():
+        state['job'] = None
+        if state['win'] is not None:
+            return
+        win = state['win'] = tk.Toplevel(widget)
+        win.wm_overrideredirect(True)
+        win.wm_geometry(f'+{widget.winfo_pointerx() + 12}+{widget.winfo_pointery() + 18}')
+        tk.Label(
+            win,
+            text=text,
+            font=FONT,
+            bg='#ffffe1',
+            fg='black',
+            relief='solid',
+            bd=1,
+            padx=5,
+            pady=2,
+            wraplength=300,
+            justify='left',
+        ).pack()
+
+    def enter(_):
+        hide()
+        state['job'] = widget.after(350, show)
+
+    widget.bind('<Enter>', enter, add='+')
+    widget.bind('<Leave>', hide, add='+')
+    widget.bind('<ButtonPress>', hide, add='+')
+
+
 class App:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -458,14 +500,27 @@ class App:
         self.model_name = session_model(session)
         self.picker = ttk.Combobox(bar, textvariable=self.session, width=28, values=saved_sessions())
         self.picker.pack(side='left', padx=(4, 4))
-        ttk.Button(bar, text='Switch', command=self.switch).pack(side='left')
-        ttk.Button(bar, text='Open...', command=self.open_sessions).pack(side='left', padx=(3, 0))
+        tip(self.picker, 'Active task/session name. Type a new name or pick a saved session.')
+        b_switch = ttk.Button(bar, text='Switch', command=self.switch)
+        b_switch.pack(side='left')
+        tip(b_switch, 'Save the current session and switch to the selected/typed session (Ctrl+S).')
+        b_open = ttk.Button(bar, text='Open...', command=self.open_sessions)
+        b_open.pack(side='left', padx=(3, 0))
+        tip(b_open, 'Browse saved sessions to resume or review read-only (Ctrl+O).')
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=6)
-        ttk.Button(bar, text='Start session', command=self.start).pack(side='left')
-        ttk.Button(bar, text='Stop', command=self.stop).pack(side='left', padx=(3, 0))
+        b_start = ttk.Button(bar, text='Start session', command=self.start)
+        b_start.pack(side='left')
+        tip(b_start, 'Start or refresh recording for the active session and update the robot head display (F5).')
+        b_stop = ttk.Button(bar, text='Stop', command=self.stop)
+        b_stop.pack(side='left', padx=(3, 0))
+        tip(b_stop, 'Release and stop the currently served policy (Shift+F5).')
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=6)
-        ttk.Button(bar, text='Train', command=self.start_trainer).pack(side='left')
-        ttk.Button(bar, text='Reset', command=self.reset).pack(side='left', padx=(3, 0))
+        b_train = ttk.Button(bar, text='Train', command=self.start_trainer)
+        b_train.pack(side='left')
+        tip(b_train, 'Start a live training run for this session (local GPU or configured server.yaml).')
+        b_reset = ttk.Button(bar, text='Reset', command=self.reset)
+        b_reset.pack(side='left', padx=(3, 0))
+        tip(b_reset, 'Reset model weights to untrained and archive current episodes aside.')
         ttk.Label(bar, text='Min eps:').pack(side='left', padx=(6, 2))
         default_min = int(cfg.get('trainer_set', {}).get('train.live_min_episodes', 10))
         self.min_episodes = tk.IntVar(value=default_min)
@@ -475,8 +530,14 @@ class App:
         spin.pack(side='left')
         spin.bind('<Return>', lambda _: self._push_min_episodes())
         spin.bind('<FocusOut>', lambda _: self._push_min_episodes())
+        tip(spin, 'Minimum episodes required before live training begins (editable while waiting).')
         self.fresh = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text='New model', variable=self.fresh).pack(side='left', padx=(6, 0))
+        chk_new = ttk.Checkbutton(bar, text='New model', variable=self.fresh)
+        chk_new.pack(side='left', padx=(6, 0))
+        tip(
+            chk_new,
+            'When switching to a new session name: start an untrained model instead of continuing the current one.',
+        )
         ttk.Separator(root).pack(fill='x')
 
         status = ttk.Frame(root)
@@ -515,6 +576,7 @@ class App:
             gpu, width=250, height=150, bg=PANEL, highlightthickness=1, highlightbackground=LINE
         )
         self.gpu_canvas.pack(fill='both', expand=True)
+        tip(self.gpu_canvas, 'GPU compute and memory usage on the training machine (* marks the active training GPU).')
 
         tables = ttk.PanedWindow(body, orient='horizontal')
         body.add(tables, weight=1)
@@ -523,6 +585,12 @@ class App:
         )
         self.models = self.table(tables, 'Models', ('#', 'episodes', 'loss', 'step'), (36, 72, 76, 72))
         self.processes = self.table(tables, 'Processes', ('where', 'what', 'state', 'rate'), (68, 120, 115, 76))
+        tip(self.episodes, 'Recorded demos and rollouts for this session. Click a saved row to play back in Cameras.')
+        tip(self.models, 'Exported model checkpoints produced during live training.')
+        tip(
+            self.processes,
+            'Live status and rates for robot topics, recorder, policy, cameras, trainer, and shard sender.',
+        )
         self.episodes.bind('<<TreeviewSelect>>', lambda _: self.pick_episode())
 
         plots = ttk.LabelFrame(body, text='Training')
@@ -532,6 +600,10 @@ class App:
         self.canvas = FigureCanvasTkAgg(self.figure, plots)
         self.canvas.get_tk_widget().configure(highlightthickness=1, highlightbackground=LINE)
         self.canvas.get_tk_widget().pack(fill='both', expand=True)
+        tip(
+            self.canvas.get_tk_widget(),
+            'Loss (dashed: episode ingested, dot: model saved), learning rate, and human correction frames per episode.',
+        )
 
         self.refresh()
         self.redraw()
