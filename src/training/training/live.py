@@ -49,10 +49,11 @@ STALE = 10.0
 RESET = 'live_reset'
 SESSION = 'session.json'
 
-THUMB = 300
-FONT = ('DejaVu Sans', 10)
-BOLD = ('DejaVu Sans', 10, 'bold')
-WINDOW, PANEL, LINE, DIM, ACCENT = '#f0f0f0', '#ffffff', '#a0a0a0', '#5a5a5a', '#0078d7'
+THUMB = 240
+FONT = ('DejaVu Sans', 9)
+BOLD = ('DejaVu Sans', 9, 'bold')
+MONO = ('DejaVu Sans Mono', 9)
+WINDOW, PANEL, LINE, DIM, ACCENT = '#efefef', '#ffffff', '#b0b0b0', '#5a5a5a', '#0078d7'
 
 
 def run_py():
@@ -375,12 +376,12 @@ def theme(root):
         selectforeground='white',
         focuscolor=ACCENT,
     )
-    style.configure('TButton', padding=(8, 2), background='#e1e1e1', bordercolor='#adadad')
+    style.configure('TButton', padding=(6, 1), background='#e4e4e4', bordercolor='#adadad')
     style.map('TButton', background=[('pressed', '#cce4f7'), ('active', '#e5f1fb')], bordercolor=[('active', ACCENT)])
-    style.configure('TLabelframe', bordercolor='#c4c4c4', relief='groove', padding=4)
+    style.configure('TLabelframe', bordercolor='#c4c4c4', relief='groove', padding=3)
     style.configure('TLabelframe.Label', font=BOLD)
-    style.configure('Treeview', background=PANEL, fieldbackground=PANEL, rowheight=20, bordercolor=LINE)
-    style.configure('Treeview.Heading', background='#e9e9e9', relief='raised', padding=(4, 1))
+    style.configure('Treeview', background=PANEL, fieldbackground=PANEL, rowheight=18, bordercolor=LINE, font=MONO)
+    style.configure('Treeview.Heading', background='#e8e8e8', relief='flat', padding=(4, 1), font=FONT)
     style.map('Treeview', background=[('selected', ACCENT)], foreground=[('selected', 'white')])
     style.configure('Info.TFrame', background='#fff4ce')
     style.configure('Info.TLabel', background='#fff4ce')
@@ -409,7 +410,7 @@ class App:
         self.load_started, self.load_seconds = 0.0, 25.0
 
         root = self.root = tk.Tk()
-        root.geometry('1440x920')
+        root.geometry('1280x820')
         root.protocol('WM_DELETE_WINDOW', self.close)
         theme(root)
         root.bind('<Control-o>', lambda _: self.open_sessions())
@@ -417,14 +418,22 @@ class App:
         root.bind('<F5>', lambda _: self.start())
         root.bind('<Shift-F5>', lambda _: self.stop())
 
-        bar = ttk.Frame(root, padding=(6, 4))
+        bar = ttk.Frame(root, padding=(4, 3))
         bar.pack(fill='x')
+        ttk.Label(bar, text='Session:').pack(side='left')
+        self.session = tk.StringVar(value=session)
+        self.model_name = session_model(session)
+        self.picker = ttk.Combobox(bar, textvariable=self.session, width=28, values=saved_sessions())
+        self.picker.pack(side='left', padx=(4, 4))
+        ttk.Button(bar, text='Switch', command=self.switch).pack(side='left')
+        ttk.Button(bar, text='Open...', command=self.open_sessions).pack(side='left', padx=(3, 0))
+        ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=6)
         ttk.Button(bar, text='Start session', command=self.start).pack(side='left')
-        ttk.Button(bar, text='Stop', command=self.stop).pack(side='left', padx=(4, 0))
-        ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
-        ttk.Button(bar, text='Start training', command=self.start_trainer).pack(side='left')
-        ttk.Button(bar, text='Reset model', command=self.reset).pack(side='left', padx=(4, 0))
-        ttk.Label(bar, text='Min eps:').pack(side='left', padx=(8, 2))
+        ttk.Button(bar, text='Stop', command=self.stop).pack(side='left', padx=(3, 0))
+        ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=6)
+        ttk.Button(bar, text='Train', command=self.start_trainer).pack(side='left')
+        ttk.Button(bar, text='Reset', command=self.reset).pack(side='left', padx=(3, 0))
+        ttk.Label(bar, text='Min eps:').pack(side='left', padx=(6, 2))
         default_min = int(cfg.get('trainer_set', {}).get('train.live_min_episodes', 10))
         self.min_episodes = tk.IntVar(value=default_min)
         spin = ttk.Spinbox(
@@ -433,33 +442,24 @@ class App:
         spin.pack(side='left')
         spin.bind('<Return>', lambda _: self._push_min_episodes())
         spin.bind('<FocusOut>', lambda _: self._push_min_episodes())
-        ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
-        ttk.Label(bar, text='Session:').pack(side='left')
-        self.session = tk.StringVar(value=session)
-        self.model_name = session_model(session)
-        self.picker = ttk.Combobox(bar, textvariable=self.session, width=32, values=saved_sessions())
-        self.picker.pack(side='left', padx=(4, 8))
         self.fresh = tk.BooleanVar(value=False)
-        for text, value in (('Continue', False), ('New model', True)):
-            ttk.Radiobutton(bar, text=text, variable=self.fresh, value=value).pack(side='left', padx=(0, 6))
-        ttk.Button(bar, text='Switch', command=self.switch).pack(side='left', padx=(2, 4))
-        ttk.Button(bar, text='Open...', command=self.open_sessions).pack(side='left')
+        ttk.Checkbutton(bar, text='New model', variable=self.fresh).pack(side='left', padx=(6, 0))
         ttk.Separator(root).pack(fill='x')
 
         status = ttk.Frame(root)
         status.pack(side='bottom', fill='x')
-        self.status_label = tk.Label(status, font=FONT, bg=WINDOW, fg=DIM, anchor='w', relief='sunken', bd=1)
-        self.status_label.pack(side='left', fill='x', expand=True, padx=2, pady=2)
+        self.status_label = tk.Label(status, font=MONO, bg=WINDOW, fg=DIM, anchor='w', relief='sunken', bd=1)
+        self.status_label.pack(side='left', fill='x', expand=True, padx=2, pady=1)
 
         self.reviewing = None
-        self.review_bar = ttk.Frame(root, style='Info.TFrame', padding=(8, 3))
+        self.review_bar = ttk.Frame(root, style='Info.TFrame', padding=(6, 2))
         self.review_label = ttk.Label(self.review_bar, style='Info.TLabel')
         self.review_label.pack(side='left')
         ttk.Button(self.review_bar, text='Back', command=lambda: self.review(None)).pack(side='right')
         self.use_session()
 
         body = self.tables = ttk.PanedWindow(root, orient='vertical')
-        body.pack(fill='both', expand=True, padx=6, pady=6)
+        body.pack(fill='both', expand=True, padx=4, pady=4)
 
         top = ttk.PanedWindow(body, orient='horizontal')
         body.add(top, weight=0)
@@ -467,9 +467,9 @@ class App:
         top.add(cams, weight=3)
         self.thumbs = {}
         for i, (name, topic) in enumerate(CAMERAS.items()):
-            ttk.Label(cams, text=name, foreground=DIM).grid(row=0, column=i, padx=4, sticky='sw')
-            image = tk.Label(cams, bg='black', width=THUMB // 8, height=10, relief='sunken', bd=1)
-            image.grid(row=1, column=i, padx=4, pady=(0, 4), sticky='n')
+            ttk.Label(cams, text=name, foreground=DIM).grid(row=0, column=i, padx=3, sticky='sw')
+            image = tk.Label(cams, bg='black', width=THUMB // 8, height=8, relief='sunken', bd=1)
+            image.grid(row=1, column=i, padx=3, pady=(0, 3), sticky='n')
             self.thumbs[topic] = image
         self.episode = EpisodePanel(cams, cams, self.thumbs, THUMB, 'Cameras', BOLD, DIM)
         self.episode.frame.grid(row=0, column=len(CAMERAS), rowspan=2, sticky='nsew')
@@ -479,22 +479,22 @@ class App:
         gpu = ttk.LabelFrame(top, text='GPUs')
         top.add(gpu, weight=1)
         self.gpu_canvas = tk.Canvas(
-            gpu, width=280, height=180, bg=PANEL, highlightthickness=1, highlightbackground=LINE
+            gpu, width=250, height=150, bg=PANEL, highlightthickness=1, highlightbackground=LINE
         )
         self.gpu_canvas.pack(fill='both', expand=True)
 
         tables = ttk.PanedWindow(body, orient='horizontal')
         body.add(tables, weight=1)
         self.episodes = self.table(
-            tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (40, 70, 60, 70, 55, 135)
+            tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (36, 68, 56, 64, 52, 120)
         )
-        self.models = self.table(tables, 'Models', ('#', 'episodes', 'loss', 'step'), (40, 80, 80, 80))
-        self.processes = self.table(tables, 'Processes', ('where', 'what', 'state', 'rate'), (75, 145, 120, 85))
+        self.models = self.table(tables, 'Models', ('#', 'episodes', 'loss', 'step'), (36, 72, 76, 72))
+        self.processes = self.table(tables, 'Processes', ('where', 'what', 'state', 'rate'), (68, 120, 115, 76))
         self.episodes.bind('<<TreeviewSelect>>', lambda _: self.pick_episode())
 
         plots = ttk.LabelFrame(body, text='Training')
         body.add(plots, weight=1)
-        self.figure = Figure(figsize=(14, 2.5), dpi=90, facecolor=PANEL)
+        self.figure = Figure(figsize=(12, 2.0), dpi=90, facecolor=PANEL)
         self.axes = self.figure.subplots(1, 3)
         self.canvas = FigureCanvasTkAgg(self.figure, plots)
         self.canvas.get_tk_widget().configure(highlightthickness=1, highlightbackground=LINE)
@@ -1080,22 +1080,22 @@ class App:
         if not cards:
             c.create_text(8, 10, text=f'{tr.name}: no reading', anchor='nw', font=FONT, fill=DIM)
             return
-        width = max(int(c.winfo_width()), int(c['width'])) - 16
+        width = max(int(c.winfo_width()), int(c['width'])) - 12
         for i, (index, util, used, total, uuid) in enumerate(cards):
-            y = 8 + i * 76
+            y = 6 + i * 54
             util, used, total = float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
             shared = apps.count(uuid)
-            mine = ' *' if index == str(self.cfg['trainer_gpu']) else ''
-            c.create_text(8, y, text=f'{tr.name} GPU {index}{mine} ({shared} proc)', anchor='nw', font=FONT)
+            mine = '*' if index == str(self.cfg['trainer_gpu']) else ''
+            c.create_text(6, y, text=f'GPU {index}{mine} ({shared}p)', anchor='nw', font=MONO)
             for row, (label, share, text) in enumerate((
-                ('util', util / 100, f'{util:.0f}%'),
-                ('mem', used / total, f'{used / 1024:.1f}/{total / 1024:.0f}G'),
+                ('util', util / 100, f'{util:3.0f}%'),
+                ('mem ', used / total, f'{used / 1024:.1f}/{total / 1024:.0f}G'),
             )):
-                top = y + 20 + row * 22
-                c.create_rectangle(8, top, 8 + width, top + 16, fill='#e6e6e6', outline='#bcbcbc')
-                color = '#cf222e' if share > 0.9 else '#06b025'
-                c.create_rectangle(9, top + 1, 9 + (width - 2) * min(share, 1.0), top + 16, fill=color, outline='')
-                c.create_text(12, top + 8, text=f'{label} {text}', anchor='w', font=FONT)
+                top = y + 16 + row * 17
+                c.create_rectangle(6, top, 6 + width, top + 14, fill='#e6e6e6', outline='#bcbcbc')
+                color = '#cf222e' if share > 0.9 else '#2da44e'
+                c.create_rectangle(7, top + 1, 7 + (width - 2) * min(share, 1.0), top + 14, fill=color, outline='')
+                c.create_text(10, top + 7, text=f'{label} {text}', anchor='w', font=MONO)
 
     def refresh(self):
         r, tr, s = self.robot, self.trainer, self.trainer.status
