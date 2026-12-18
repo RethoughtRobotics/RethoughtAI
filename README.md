@@ -26,7 +26,17 @@ For remote GPU serving or training, copy [server.example.yaml](server.example.ya
 
 ## Pipeline
 
-### 1. Record
+### 1. Start Live Inpainting (optional, before recording)
+
+If you want operator/object removal on the overhead camera (`export_topic` in `configs/baxter.yaml`), start [ros2_inpaint](https://github.com/RethoughtRobotics/ros2_inpaint) before recording demonstrations:
+
+```bash
+cd ../ros2_inpaint
+scripts/run_inpaint /cameras/third_eye/color/image_raw/compressed            # local GPU
+scripts/run_inpaint /cameras/third_eye/color/image_raw/compressed --server   # remote GPU (cp server.example.yaml server.yaml)
+```
+
+### 2. Record
 
 ```bash
 uv run record record configs/baxter.yaml --session MyTask
@@ -34,7 +44,7 @@ uv run record record configs/baxter.yaml --session MyTask
 
 Episodes are started, stopped, saved, or discarded using the VR thumbstick or robot buttons. See [src/recorder](src/recorder/README.md).
 
-### 2. Adapt (Export to LeRobot v3)
+### 3. Adapt (Export to LeRobot v3)
 
 ```bash
 uv run adapt lerobot recorder/data/MyTask \
@@ -47,7 +57,7 @@ uv run adapt push datasets/MyTask --repo-id <user>/MyTask
 
 `configs/baxter.yaml` defines raw camera topics for low-latency inference and optional `export_topic` / `export_time: capture` topics for inpainted training frames. See [src/adapter](src/adapter/README.md).
 
-### 3. Train (Offline or Live)
+### 4. Train (Offline or Live)
 
 ```bash
 # Offline training (from scratch, or fine-tune with --set init_from=... --set extra.dataset=...)
@@ -60,7 +70,7 @@ scripts/live_train
 
 Every run writes its immutable trace to `training/history/<run>/meta.json`. See [training/README.md](training/README.md).
 
-### 4. Deploy
+### 5. Deploy
 
 Start Baxter in policy mode via `baxter_bringup`, then launch the policy server and runtime:
 
