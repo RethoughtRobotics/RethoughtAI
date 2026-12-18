@@ -26,6 +26,19 @@ RELATIVE = 'relative6d'  # the name a checkpoint's actions.json gives this repre
 BIMANUAL = ('left', 'right')
 
 
+def parse_arms(spec) -> tuple[str, ...]:
+    """Normalize arm spec ('left', 'right', 'both', 'left,right', or sequence) to canonical tuple."""
+    if isinstance(spec, str):
+        parts = tuple(p.strip() for p in spec.split(',') if p.strip())
+    else:
+        parts = tuple(spec)
+    if parts == ('both',):
+        return BIMANUAL
+    if not parts or not set(parts) <= set(BIMANUAL) or len(parts) != len(set(parts)):
+        raise ValueError(f"arms must be 'left', 'right', 'both', or 'left,right'; got {spec!r}")
+    return parts
+
+
 # The pose of a plan as servers and runtimes exchange it in ROS messages: [x y z qx qy qz qw, gripper?] per arm, the
 # quaternion layout quaternion datasets were stored in.
 def message_layout(gripper, arms=BIMANUAL):

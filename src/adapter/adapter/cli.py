@@ -159,6 +159,7 @@ def lerobot(
       adapt lerobot recorder/data/<CorrectionsSession> ... --watch  # while recording; Ctrl+C at the end
     """
     from adapter.lerobot_export import export
+    from adapter.pose6d import parse_arms
 
     cfg = yaml.safe_load(Path(config).read_text())
     cameras = {
@@ -170,8 +171,7 @@ def lerobot(
         if (i.get('export_time') or i.get('time')) == 'capture'
     ]
     arm, fps = cfg['inference']['arm'], cfg['inference']['fps']
-    raw_arms = arms.split(',') if arms else [arm]
-    arms = ['left', 'right'] if raw_arms == ['both'] else raw_arms
+    arms = list(parse_arms(arms or arm))
     others = {'left', 'right'} - set(arms)
     cameras = {
         topic: key for topic, key in cameras.items() if not any(o in topic for o in others)

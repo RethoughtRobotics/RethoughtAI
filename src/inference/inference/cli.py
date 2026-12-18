@@ -37,8 +37,9 @@ def resolve_arm(cfg: dict, arm: str | None = None) -> dict:
 
 def configured_arms(cfg: dict) -> tuple[str, ...]:
     """Return tuple of active arm names for resolved `cfg['arm']`."""
-    selected = cfg.get('arm', 'both')
-    return ('left', 'right') if selected == 'both' else (selected,)
+    from adapter.pose6d import parse_arms
+
+    return parse_arms(cfg.get('arm', 'both'))
 
 
 def policy_settings(cfg, model_cfg, label_lead=None):

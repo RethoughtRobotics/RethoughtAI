@@ -12,7 +12,6 @@ prebuilt environment from `uv.lock` (`train` group) configured in `server.yaml`.
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -24,11 +23,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY = ROOT / 'training' / 'history'
-LEROBOT = Path(
-    os.environ.get('RETHOUGHT_LEROBOT', ROOT.parent / 'rethought_lerobot')
-)  # the fork checkout beside this one
-TRAINER = 'src/training'  # this repo's trainer, run as python -m training.train
-SHARED = 'src/adapter'  # the pose representation (adapter.pose6d) the trainer and every export share, on PYTHONPATH
+TRAINER = 'src/training'
+SHARED = 'src/adapter'
 
 
 def git(repo: Path, *args: str) -> str:
@@ -53,11 +49,11 @@ def lerobot_commit() -> str:
     return tomllib.loads((ROOT / 'pyproject.toml').read_text())['tool']['uv']['sources']['lerobot']['rev']
 
 
-def environment(srv: dict) -> str:
-    """This repo's committed uv.lock (`train` group) as a virtualenv on the server, built once per lock."""
+def environment(srv: dict, strict: bool = False) -> str:
+    """This repo's uv.lock (`train` group) as a virtualenv on the server, built once per lock."""
     files = ['pyproject.toml', 'uv.lock', 'README.md']
-    if git(ROOT, 'status', '--porcelain', '--', *files):
-        sys.exit('commit pyproject.toml and uv.lock first: a run trains in the committed environment')
+    if strict and git(ROOT, 'status', '--porcelain', '--', *files):
+        sys.exit('commit pyproject.toml and uv.lock first: --strict requires a clean lockfile')
     key = hashlib.sha256(b''.join((ROOT / f).read_bytes() for f in files[:2])).hexdigest()[:12]
     env, uv = f'{srv.get("envs", srv["root"] + "/envs")}/{key}', srv.get('uv', 'uv')  # envs: where they persist
     if ssh(srv['host'], f'test -e {env}/.ready && echo yes || echo no') == 'no':
@@ -280,23 +276,23 @@ def start(args) -> None:
     if 'lerobot_commit' in recipe:
         sys.exit('remove lerobot_commit from the recipe: pyproject.toml pins the one rethought_lerobot commit')
     lerobot = lerobot_commit()
-    if not is_live and (LEROBOT / '.git').exists():
-        lerobot = git(LEROBOT, 'rev-parse', '--verify', f'{lerobot}^{{commit}}')
-        if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
-            sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
     trainer = git(ROOT, 'rev-parse', 'HEAD')
-    if not is_live and not git(ROOT, 'branch', '-r', '--contains', trainer):
-        sys.exit(f'rethought_ai {trainer[:12]} is not pushed: a run must be reproducible from public code')
+    pushed = bool(git(ROOT, 'branch', '-r', '--contains', trainer))
+    dirty = bool(git(ROOT, 'status', '--porcelain', '--', TRAINER, SHARED))
+    if args.strict and (not pushed or dirty):
+        sys.exit(f'rethought_ai {trainer[:12]} must be clean and pushed with --strict')
     if args.gpu is not None:
         srv = {**srv, 'setup': [*srv.get('setup', []), f'export CUDA_VISIBLE_DEVICES={int(args.gpu)}']}
     host, root = srv['host'], srv['root']
     code = f'{root}/code/rai-{trainer[:12]}'
+    print(f'syncing code to {host}...', flush=True)
     if ssh(host, f'test -d {code} && echo yes || echo no') == 'no':
         archive = subprocess.run(
             ['git', '-C', str(ROOT), 'archive', trainer, TRAINER, SHARED], check=True, capture_output=True
         )
         ssh(host, f'mkdir -p {code}.tmp && tar -x -C {code}.tmp && mv {code}.tmp {code}', archive.stdout)
-    env = environment(srv)
+    print(f'checking environment on {host}...', flush=True)
+    env = environment(srv, strict=args.strict)
     if ssh(host, f'test -e {root}/runs/{run} && echo yes || echo no') == 'yes':
         sys.exit(f'{run} already exists on {host}')
     script, command = job_script(recipe, run, root, code, env, srv.get('uv', 'uv'), srv.get('setup', []), args.smoke)
@@ -309,7 +305,9 @@ def start(args) -> None:
         'code': {
             'rethought_lerobot': lerobot,
             'rethought_ai': trainer,
-            'environment': env.rsplit('/', 1)[-1],  # the uv.lock it trained in (envs/<lock hash>)
+            'rethought_ai_pushed': pushed,
+            'rethought_ai_dirty': dirty,
+            'environment': env.rsplit('/', 1)[-1],
             'recipe_committed': not ai_dirty,
         },
         'server': srv.get('name', 'server'),
@@ -367,6 +365,7 @@ def main() -> None:
     p.add_argument('--on', help="a named block of server.yaml's training block (e.g. lab): the whole run there")
     p.add_argument('--gpu', type=int, help='the GPU index to use there (CUDA_VISIBLE_DEVICES)')
     p.add_argument('--time', help="the job's time limit (HH:MM:SS) in place of the submit command's, for long runs")
+    p.add_argument('--strict', action='store_true', help='require clean, pushed git state before launching')
     f = sub.add_parser('finish')
     f.add_argument('run')
     args = parser.parse_args()

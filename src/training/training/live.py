@@ -485,6 +485,7 @@ class App:
             b = ttk.Button(bar, text=label, command=cmd)
             b.pack(side='left', padx=pad)
             tip(b, help_text)
+            return b
 
         btn('Switch', self.switch, 'Save the current session and switch to the selected/typed session (Ctrl+S).')
         btn('Open...', self.open_sessions, 'Browse saved sessions to resume or review read-only (Ctrl+O).', (3, 0))
@@ -496,7 +497,9 @@ class App:
         )
         btn('Stop', self.stop, 'Release and stop the currently served policy (Shift+F5).', (3, 0))
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=6)
-        btn('Train', self.start_trainer, 'Start a live training run (local GPU or configured server.yaml).')
+        self.train_btn = btn(
+            'Train', self.start_trainer, 'Start a live training run (local GPU or configured server.yaml).'
+        )
         btn('Reset', self.reset, 'Reset model weights to untrained and archive current episodes aside.', (3, 0))
         ttk.Label(bar, text='Min eps:').pack(side='left', padx=(6, 2))
         self.min_episodes = tk.IntVar(value=int(cfg.get('trainer_set', {}).get('train.live_min_episodes', 10)))
@@ -766,6 +769,7 @@ class App:
         runs = AI / 'recorder' / 'data' / self.sender.session / 'trainer_runs'
         runs.mkdir(parents=True, exist_ok=True)
         self.stop_policy()
+        self.train_btn.config(state='disabled', text='Starting...')
         self.note = f'starting {run}...'
         self.trainer.starting = 'starting...'
         self.trainer.error = None
@@ -794,19 +798,24 @@ class App:
             )
 
             def _launch_local():
-                self.trainer.exec('pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 2', capture_output=True)
-                with open(run_dir / 'job.log', 'wb') as out:
-                    subprocess.Popen(
-                        cmd,
-                        cwd=AI,
-                        env={**os.environ, 'CUDA_VISIBLE_DEVICES': str(self.cfg['trainer_gpu'])},
-                        stdout=out,
-                        stderr=subprocess.STDOUT,
-                        start_new_session=True,
-                    )
-                self.note = ''
-                self.trainer.use(run)
-                save_session(self.sender.session, self.model_name, run)
+                try:
+                    self.trainer.starting = 'stopping previous...'
+                    self.trainer.exec('pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 2', capture_output=True)
+                    self.trainer.starting = 'starting trainer...'
+                    with open(run_dir / 'job.log', 'wb') as out:
+                        subprocess.Popen(
+                            cmd,
+                            cwd=AI,
+                            env={**os.environ, 'CUDA_VISIBLE_DEVICES': str(self.cfg['trainer_gpu'])},
+                            stdout=out,
+                            stderr=subprocess.STDOUT,
+                            start_new_session=True,
+                        )
+                    self.note = ''
+                    self.trainer.use(run)
+                    save_session(self.sender.session, self.model_name, run)
+                finally:
+                    self.root.after(0, lambda: self.train_btn.config(state='normal', text='Train'))
 
             threading.Thread(target=_launch_local, daemon=True).start()
             return
@@ -815,6 +824,7 @@ class App:
         on = self.trainer.on
         cmd = [
             sys.executable,
+            '-u',
             str(AI / 'training' / 'run.py'),
             'start',
             self.cfg['trainer_recipe'],
@@ -827,26 +837,50 @@ class App:
         log = self.run / 'logs' / f'{run}.log'
         log.parent.mkdir(parents=True, exist_ok=True)
         (runs / f'{run}.yaml').write_text(
-            yaml.safe_dump({'command': cmd[1:], 'started': datetime.now().isoformat(timespec='seconds')})
+            yaml.safe_dump({'command': cmd[2:], 'started': datetime.now().isoformat(timespec='seconds')})
         )
 
         def _launch():
-            self.trainer.starting = 'stopping previous...'
-            self.trainer.exec('pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5', capture_output=True, timeout=60)
-            self.trainer.starting = 'submitting job...'
-            with open(log, 'wb') as out:
-                done = subprocess.run(cmd, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-            if done.returncode:
-                tail = [ln.strip() for ln in log.read_text(errors='ignore').splitlines() if ln.strip()]
-                err = tail[-1][:140] if tail else f'exit {done.returncode}'
-                self.trainer.starting = 'failed'
-                self.trainer.error = err
-                self.note = f'train failed: {err}'
-                self.root.after(0, lambda msg=err: messagebox.showerror('Training failed', f'{msg}\n\nLog: {log}'))
-                return
-            self.note = ''
-            self.trainer.use(run)
-            save_session(self.sender.session, self.model_name, run)
+            try:
+                self.trainer.starting = 'stopping previous...'
+                self.note = 'stopping previous live trainer...'
+                self.trainer.exec(
+                    'pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 2', capture_output=True, timeout=60
+                )
+                self.trainer.starting = 'submitting job...'
+                self.note = f'submitting {run}...'
+                tail = []
+                with open(log, 'w', encoding='utf-8') as out:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=AI,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        stdin=subprocess.DEVNULL,
+                        text=True,
+                    )
+                    assert proc.stdout is not None
+                    for line in proc.stdout:
+                        out.write(line)
+                        out.flush()
+                        clean = line.strip()
+                        if clean:
+                            tail.append(clean)
+                            self.trainer.starting = clean[:60]
+                            self.note = clean[:120]
+                    rc = proc.wait()
+                if rc:
+                    err = tail[-1][:140] if tail else f'exit {rc}'
+                    self.trainer.starting = 'failed'
+                    self.trainer.error = err
+                    self.note = f'train failed: {err}'
+                    self.root.after(0, lambda msg=err: messagebox.showerror('Training failed', f'{msg}\n\nLog: {log}'))
+                    return
+                self.note = ''
+                self.trainer.use(run)
+                save_session(self.sender.session, self.model_name, run)
+            finally:
+                self.root.after(0, lambda: self.train_btn.config(state='normal', text='Train'))
 
         threading.Thread(target=_launch, daemon=True).start()
 
