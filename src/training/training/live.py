@@ -32,6 +32,7 @@ from PIL import Image, ImageTk
 
 from inference.cli import LOAD_TOPIC
 from inference.cli import MODEL_TOPIC as POLICY_MODEL
+from training.episode_view import EpisodePanel
 
 AI = Path(__file__).resolve().parents[3]  # the rethought_ai checkout
 SDK = AI.parent / 'baxter_sdk'
@@ -519,10 +520,14 @@ class App:
         top.add(cams, weight=3)
         self.thumbs = {}
         for i, (name, topic) in enumerate(CAMERAS.items()):
-            ttk.Label(cams, text=name, foreground=DIM).grid(row=0, column=i, padx=4, sticky='w')
+            ttk.Label(cams, text=name, foreground=DIM).grid(row=0, column=i, padx=4, sticky='sw')
             image = tk.Label(cams, bg='black', width=THUMB // 8, height=10, relief='sunken', bd=1)
-            image.grid(row=1, column=i, padx=4, pady=(0, 4))
+            image.grid(row=1, column=i, padx=4, pady=(0, 4), sticky='n')
             self.thumbs[topic] = image
+        self.episode = EpisodePanel(cams, cams, self.thumbs, THUMB, 'Policy input', BOLD, DIM)
+        self.episode.frame.grid(row=0, column=len(CAMERAS), rowspan=2, sticky='nsew')
+        cams.columnconfigure(len(CAMERAS), weight=1)
+        cams.rowconfigure(1, weight=1)
         side = ttk.Frame(top)
         top.add(side, weight=1)
         pipeline = ttk.LabelFrame(side, text='Pipeline')
@@ -550,6 +555,7 @@ class App:
         self.models = self.table(
             tables, 'Models', ('#', 'episodes', 'loss', 'trunk step', 'status'), (40, 90, 80, 90, 110)
         )
+        self.episodes.bind('<<TreeviewSelect>>', lambda _: self.pick_episode())
         self.models.bind('<<TreeviewSelect>>', lambda _: None)
         self.processes = self.table(
             tables, 'Processes', ('where', 'what', 'state', 'rate', 'note'), (70, 160, 90, 90, 230)
@@ -583,9 +589,40 @@ class App:
 
     @staticmethod
     def fill(tree, rows):
+        """Replace TREE's rows, keeping the picked row (same first three columns) picked."""
+        picked = {tuple(map(str, tree.item(i, 'values')[:3])) for i in tree.selection()}
         tree.delete(*tree.get_children())
         for i, row in enumerate(rows):
-            tree.insert('', 'end', values=row, tags=('alt',) if i % 2 else ())
+            item = tree.insert('', 'end', values=row, tags=('alt',) if i % 2 else ())
+            if tuple(map(str, row[:3])) in picked:
+                tree.selection_add(item)
+
+    def pick_episode(self):
+        """The picked episode's frames and details in the panel beside the camera thumbnails."""
+        if not self.episodes.selection():
+            return
+        number, recorded, kind, result, length, training = map(
+            str, self.episodes.item(self.episodes.selection()[0], 'values')
+        )
+        name = self.reviewing or self.sender.session
+        session = AI / 'recorder' / 'data' / name
+        folder = (session if kind == 'demo' else session / 'rollouts') / f'episode_{number}'
+        trained = {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}.get(
+            self.sender.name(kind, folder.name)
+        )
+        if trained:
+            training = f'{training}, at step {trained["at_step"]}, {trained["human"]} human frames'
+        self.episode.open(
+            (number, recorded, kind),
+            folder if result == 'saved' else None,
+            {
+                'heading': f'Episode {number}',
+                'Recorded': recorded,
+                'Kind': f'{kind}, {result}',
+                'Length': length or 'not kept',
+                'Training': training or 'not trained',
+            },
+        )
 
     def start(self):
         if not self.recorder.running:
@@ -1220,7 +1257,7 @@ class App:
             processes = [(*row[:4], 'slowest stream' if row[1] == slow[0] else row[4]) for row in processes]
         self.fill(self.processes, processes)
 
-        for topic, label in self.thumbs.items():
+        for topic, label in self.thumbs.items() if not self.episode.active else ():
             data = r.frames.get(topic)
             if data:
                 image = Image.open(io.BytesIO(data))
