@@ -1,8 +1,4 @@
-"""Colour image transport for recording; live consumers keep using the raw topics.
-
-The recorder never compresses: each camera's source publishes the one JPEG copy that is recorded (the
-ZED driver its own; BaxterSDK's camera_correction_node.py the wrist cameras'; the sim's cameras both).
-A second copy doubled every frame in the bags and in the inpainting node's input."""
+"""Camera topic selection for compressed image recording."""
 
 
 def compressed_recording(config: dict) -> bool:

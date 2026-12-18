@@ -1,8 +1,4 @@
-"""Unified N-arm (single-arm or bimanual) ROS 2 policy execution runtime.
-
-Streams merged action chunks to `baxter_teleop` via per-arm pose/path/trigger publishers.
-A cuff squeeze pauses execution cleanly without ending the episode; release resumes on fresh chunks.
-"""
+"""ROS 2 policy runtime: merges action chunks and streams per-arm pose targets to `baxter_teleop`."""
 
 import numpy as np
 from baxter_core_msgs.msg import DigitalIOState

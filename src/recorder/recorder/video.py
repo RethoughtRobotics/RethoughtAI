@@ -1,9 +1,4 @@
-"""A bag's cameras as one video: left wrist | overhead | right wrist, each scaled to one height, at a fixed rate.
-
-At each output frame every panel shows its camera's newest frame, so cameras at different rates line up in time.
-Optionally one episode of a rollout bag (its /policy/<arm>/episode start and stop) and the overhead camera's colours
-matched to a reference video, such as a dataset's third_eye video (``match_luts``).
-"""
+"""Render a bag's left, overhead, and right cameras side by side into one MP4 video."""
 
 import json
 import subprocess

@@ -1,8 +1,4 @@
-"""Nonblocking, generation-gated ROS 2 policy node for N-arm (single-arm or bimanual) policies.
-
-Receive times (ROS clock), not unsynchronized message headers, gate freshness and multi-arm TCP skew.
-Only the worker thread calls or resets the model; ROS callbacks never wait for inference.
-"""
+"""ROS 2 policy server node: runs model inference on a worker thread and publishes action chunks."""
 
 import os
 import threading

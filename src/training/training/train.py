@@ -1,8 +1,4 @@
-"""Train a Multi-Task DiT or SmolVLA policy on a LeRobot dataset (single-arm or bimanual).
-
-Supports training from scratch, WSD decay branches, continual-correction update rounds
-(`--init_from` + `--corrections_repo_id` with `--replay` / `--passes`), and live training.
-"""
+"""Train Multi-Task DiT or SmolVLA policies on LeRobot datasets (offline or live)."""
 
 import hashlib
 import json
