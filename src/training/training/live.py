@@ -32,6 +32,7 @@ from PIL import Image, ImageTk
 
 from inference.cli import LOAD_TOPIC
 from inference.cli import MODEL_TOPIC as POLICY_MODEL
+from training.episode_view import EpisodePanel
 
 AI = Path(__file__).resolve().parents[3]  # the rethought_ai checkout
 SDK = AI.parent / 'baxter_sdk'
@@ -59,8 +60,10 @@ ENGAGE = '/policy/both/engage'
 SERVER_LOAD = 180.0  # s, the most a served model may take to load before the window calls the load failed
 HOME = '/vive/right/b_button'  # B: the policy lets go of the robot until the next rollout starts (the model stays)
 THUMB = 300  # px wide
-FONT = ('DejaVu Sans', 11)
-BIG = ('DejaVu Sans', 13, 'bold')
+# A desktop utility's look (RQT, WinForms): system grey window, white data panels, one accent, small type.
+FONT = ('DejaVu Sans', 10)
+BOLD = ('DejaVu Sans', 10, 'bold')
+WINDOW, PANEL, LINE, DIM, ACCENT = '#f0f0f0', '#ffffff', '#a0a0a0', '#5a5a5a', '#0078d7'
 COLORS = {'ok': '#1a7f37', 'busy': '#b08800', 'off': '#8c959f', 'bad': '#cf222e'}
 STALE = 10.0  # s without a trainer status update before it shows as stalled
 
@@ -272,7 +275,7 @@ class Trainer:
 
     def _poll_once(self):
         if self.run is None:
-            self.starting = 'no trainer: Start trainer'
+            self.starting = 'not started: Start training'
             return
         command = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
@@ -381,14 +384,47 @@ def save_session(name, model, trainer_run=None):
     (folder / SESSION).write_text(json.dumps(record) + '\n')
 
 
-def dot(parent, text):
-    """A coloured status dot with its text."""
-    frame = tk.Frame(parent, bg='white')
-    light = tk.Label(frame, text='●', font=BIG, bg='white')
-    label = tk.Label(frame, text=text, font=FONT, bg='white')
-    light.pack(side='left')
-    label.pack(side='left', padx=(2, 16))
-    return frame, light, label
+def theme(root):
+    """ttk's clam theme dressed as a desktop utility: flat grey chrome, sunken white panels, square corners."""
+    root.configure(bg=WINDOW)
+    root.option_add('*tearOff', False)
+    root.option_add('*Font', FONT)
+    style = ttk.Style(root)
+    style.theme_use('clam')
+    style.configure(
+        '.',
+        background=WINDOW,
+        foreground='black',
+        font=FONT,
+        bordercolor=LINE,
+        lightcolor=WINDOW,
+        darkcolor=LINE,
+        troughcolor='#e6e6e6',
+        selectbackground=ACCENT,
+        selectforeground='white',
+        focuscolor=ACCENT,
+    )
+    style.configure('TButton', padding=(10, 2), background='#e1e1e1', bordercolor='#adadad')
+    style.map('TButton', background=[('pressed', '#cce4f7'), ('active', '#e5f1fb')], bordercolor=[('active', ACCENT)])
+    style.configure('TLabelframe', bordercolor='#c4c4c4', relief='groove', padding=4)
+    style.configure('TLabelframe.Label', font=BOLD)
+    style.configure('Treeview', background=PANEL, fieldbackground=PANEL, rowheight=20, bordercolor=LINE)
+    style.configure('Treeview.Heading', background='#e9e9e9', relief='raised', padding=(4, 1))
+    style.map('Treeview', background=[('selected', ACCENT)], foreground=[('selected', 'white')])
+    style.configure('Status.TLabel', relief='sunken', padding=(6, 1), foreground=DIM)
+    style.configure('Info.TFrame', background='#fff4ce')
+    style.configure('Info.TLabel', background='#fff4ce')
+    style.configure('TCombobox', fieldbackground=PANEL, padding=1)
+
+
+class WindowTitle:
+    """The session's name, in the window's title bar (a desktop utility has no banner heading)."""
+
+    def __init__(self, root):
+        self.root = root
+
+    def config(self, text):
+        self.root.title(f'{text} - Live training')
 
 
 class App:
@@ -417,107 +453,122 @@ class App:
         self._light, self._screen = None, None
 
         root = self.root = tk.Tk()
-        root.title('Live training')
-        root.configure(bg='white')
         root.geometry('1500x1000')
         root.protocol('WM_DELETE_WINDOW', self.close)
-        style = ttk.Style(root)
-        style.theme_use('clam')
-        style.configure('Treeview', font=FONT, rowheight=24)
-        style.configure('Treeview.Heading', font=('DejaVu Sans', 11, 'bold'))
+        theme(root)
+        self.title = WindowTitle(root)
 
-        top = tk.Frame(root, bg='white')
-        top.pack(fill='x', padx=12, pady=(12, 6))
-        self.title = tk.Label(top, font=('DejaVu Sans', 16, 'bold'), bg='white')
-        self.title.pack(side='left')
-        for text, command, color in (
-            ('■  Stop', self.stop, '#cf222e'),
-            ('●  Start session', self.start, '#1a7f37'),
-            ('Reset model', self.reset, '#57606a'),
-            ('Start trainer', self.start_trainer, '#0969da'),
-        ):
-            tk.Button(
-                top,
-                text=text,
-                font=BIG,
-                fg='white',
-                bg=color,
-                activebackground=color,
-                relief='flat',
-                padx=16,
-                pady=6,
-                command=command,
-            ).pack(side='right', padx=4)
+        menu = tk.Menu(root)
+        session_menu, robot_menu, trainer_menu = tk.Menu(menu), tk.Menu(menu), tk.Menu(menu)
+        menu.add_cascade(label='Session', menu=session_menu, underline=0)
+        menu.add_cascade(label='Robot', menu=robot_menu, underline=0)
+        menu.add_cascade(label='Training', menu=trainer_menu, underline=0)
+        session_menu.add_command(label='Open session...', accelerator='Ctrl+O', command=self.open_sessions)
+        session_menu.add_command(label='Save and switch', accelerator='Ctrl+S', command=self.switch)
+        session_menu.add_command(label='Back to this session', command=lambda: self.review(None))
+        session_menu.add_separator()
+        session_menu.add_command(label='Exit', command=self.close)
+        robot_menu.add_command(label='Start session', accelerator='F5', command=self.start)
+        robot_menu.add_command(label='Stop', accelerator='Shift+F5', command=self.stop)
+        trainer_menu.add_command(label='Start training...', command=self.start_trainer)
+        trainer_menu.add_command(label='Reset model...', command=self.reset)
+        root.config(menu=menu)
+        root.bind('<Control-o>', lambda _: self.open_sessions())
+        root.bind('<Control-s>', lambda _: self.switch())
+        root.bind('<F5>', lambda _: self.start())
+        root.bind('<Shift-F5>', lambda _: self.stop())
 
-        bar = tk.Frame(root, bg='white')
-        bar.pack(fill='x', padx=12)
-        tk.Label(bar, text='Session', font=BIG, bg='white').pack(side='left')
+        bar = ttk.Frame(root, padding=(6, 4))
+        bar.pack(fill='x')
+        ttk.Button(bar, text='Start session', command=self.start).pack(side='left')
+        ttk.Button(bar, text='Stop', command=self.stop).pack(side='left', padx=(4, 0))
+        ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
+        ttk.Button(bar, text='Start training...', command=self.start_trainer).pack(side='left')
+        ttk.Button(bar, text='Reset model...', command=self.reset).pack(side='left', padx=(4, 0))
+        ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
+        ttk.Label(bar, text='Session:').pack(side='left')
         self.session = tk.StringVar(value=session)
         self.model_name = session_model(session)  # the trainer's model: named by the session it began in
         # A saved session to pick, or a new name typed in: the next task.
-        self.picker = ttk.Combobox(bar, textvariable=self.session, font=FONT, width=36, values=saved_sessions())
-        self.picker.pack(side='left', padx=8)
+        self.picker = ttk.Combobox(bar, textvariable=self.session, width=36, values=saved_sessions())
+        self.picker.pack(side='left', padx=(4, 8))
         self.fresh = tk.BooleanVar(value=False)
-        for text, value in (('continue this model', False), ('new model', True)):
-            tk.Radiobutton(bar, text=text, variable=self.fresh, value=value, font=FONT, bg='white').pack(side='left')
-        tk.Button(bar, text='Save & switch', font=FONT, relief='solid', bd=1, command=self.switch).pack(
-            side='left', padx=8
-        )
-        tk.Button(bar, text='Open session...', font=FONT, relief='solid', bd=1, command=self.open_sessions).pack(
-            side='left'
-        )
+        for text, value in (('Continue this model', False), ('New model', True)):
+            ttk.Radiobutton(bar, text=text, variable=self.fresh, value=value).pack(side='left', padx=(0, 6))
+        ttk.Button(bar, text='Save and switch', command=self.switch).pack(side='left', padx=(2, 4))
+        ttk.Button(bar, text='Open session...', command=self.open_sessions).pack(side='left')
+        ttk.Separator(root).pack(fill='x')
+
+        status = ttk.Frame(root)
+        status.pack(side='bottom', fill='x')
+        self.command_label = tk.Label(status, font=FONT, bg=WINDOW, fg=DIM, anchor='w', relief='sunken', bd=1)
+        self.command_label.pack(side='left', fill='x', expand=True, padx=(2, 0), pady=2)
+
         self.reviewing = None  # a session whose episodes the table shows, read only, instead of this one's
-        self.review_bar = tk.Frame(root, bg='#fff8c5')
-        self.review_label = tk.Label(self.review_bar, font=BIG, bg='#fff8c5')
-        self.review_label.pack(side='left', padx=8, pady=4)
-        tk.Button(
-            self.review_bar, text='Back', font=FONT, relief='solid', bd=1, command=lambda: self.review(None)
-        ).pack(side='left')
-        self.command_label = tk.Label(bar, font=FONT, bg='white', fg='#57606a')
-        self.command_label.pack(side='left', padx=16)
+        self.review_bar = ttk.Frame(root, style='Info.TFrame', padding=(8, 3))
+        self.review_label = ttk.Label(self.review_bar, style='Info.TLabel')
+        self.review_label.pack(side='left')
+        ttk.Button(self.review_bar, text='Back', command=lambda: self.review(None)).pack(side='right')
         self.use_session()
 
-        pipeline = tk.LabelFrame(root, text='Pipeline', font=BIG, bg='white', bd=1, relief='solid')
-        pipeline.pack(fill='x', padx=12, pady=6)
-        self.lights = {}
-        for key in ('robot', 'recording', 'policy', 'trainer'):
-            frame, light, label = dot(pipeline, key)
-            frame.pack(side='left', padx=6, pady=6)
-            self.lights[key] = (light, label)
+        body = self.tables = ttk.PanedWindow(root, orient='vertical')
+        body.pack(fill='both', expand=True, padx=6, pady=6)
 
-        middle = tk.Frame(root, bg='white')
-        middle.pack(fill='x', padx=12, pady=6)
-        cams = tk.LabelFrame(middle, text='What the policy sees', font=BIG, bg='white', bd=1, relief='solid')
-        cams.pack(side='left', fill='y')
+        top = ttk.PanedWindow(body, orient='horizontal')
+        body.add(top, weight=0)
+        cams = ttk.LabelFrame(top, text='Policy input')
+        top.add(cams, weight=3)
         self.thumbs = {}
         for i, (name, topic) in enumerate(CAMERAS.items()):
-            tk.Label(cams, text=name, font=FONT, bg='white').grid(row=0, column=i, padx=6)
-            image = tk.Label(cams, bg='#eaeef2', width=THUMB // 8, height=10)
-            image.grid(row=1, column=i, padx=6, pady=(0, 6))
+            ttk.Label(cams, text=name, foreground=DIM).grid(row=0, column=i, padx=4, sticky='sw')
+            image = tk.Label(cams, bg='black', width=THUMB // 8, height=10, relief='sunken', bd=1)
+            image.grid(row=1, column=i, padx=4, pady=(0, 4), sticky='n')
             self.thumbs[topic] = image
-        gpu = tk.LabelFrame(middle, text='GPUs', font=BIG, bg='white', bd=1, relief='solid')
-        gpu.pack(side='left', fill='y', padx=(8, 0))
-        self.gpu_canvas = tk.Canvas(gpu, width=300, height=170, bg='white', highlightthickness=0)
-        self.gpu_canvas.pack(padx=6, pady=6)
+        self.episode = EpisodePanel(cams, cams, self.thumbs, THUMB, 'Policy input', BOLD, DIM)
+        self.episode.frame.grid(row=0, column=len(CAMERAS), rowspan=2, sticky='nsew')
+        cams.columnconfigure(len(CAMERAS), weight=1)
+        cams.rowconfigure(1, weight=1)
+        side = ttk.Frame(top)
+        top.add(side, weight=1)
+        pipeline = ttk.LabelFrame(side, text='Pipeline')
+        pipeline.pack(fill='x')
+        self.lights = {}
+        for row, key in enumerate(('robot', 'recording', 'policy', 'trainer')):
+            light = tk.Label(pipeline, text='\u25a0', font=BOLD, bg=WINDOW, fg=COLORS['off'])
+            light.grid(row=row, column=0, sticky='w')
+            ttk.Label(pipeline, text=key.replace('trainer', 'training').capitalize(), width=10).grid(
+                row=row, column=1, sticky='w'
+            )
+            label = ttk.Label(pipeline, text='', foreground=DIM)
+            label.grid(row=row, column=2, sticky='w')
+            self.lights[key] = (light, label)
+        gpu = ttk.LabelFrame(side, text='Training GPUs')
+        gpu.pack(fill='both', expand=True, pady=(6, 0))
+        self.gpu_canvas = tk.Canvas(
+            gpu, width=300, height=170, bg=PANEL, highlightthickness=1, highlightbackground=LINE
+        )
+        self.gpu_canvas.pack(fill='both', expand=True)
 
-        tables = self.tables = tk.Frame(root, bg='white')
-        tables.pack(fill='both', expand=True, padx=12, pady=6)
+        tables = ttk.PanedWindow(body, orient='horizontal')
+        body.add(tables, weight=1)
         self.episodes = self.table(
-            tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (40, 70, 60, 75, 50, 150)
+            tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (40, 70, 60, 75, 60, 150)
         )
         self.models = self.table(
             tables, 'Models', ('#', 'episodes', 'loss', 'trunk step', 'status'), (40, 90, 80, 90, 110)
         )
+        self.episodes.bind('<<TreeviewSelect>>', lambda _: self.pick_episode())
         self.models.bind('<<TreeviewSelect>>', lambda _: None)
         self.processes = self.table(
             tables, 'Processes', ('where', 'what', 'state', 'rate', 'note'), (70, 160, 90, 90, 230)
         )
 
-        plots = tk.LabelFrame(root, text='Training', font=BIG, bg='white', bd=1, relief='solid')
-        plots.pack(fill='both', expand=True, padx=12, pady=(6, 12))
-        self.figure = Figure(figsize=(14, 2.6), dpi=90, facecolor='white')
+        plots = ttk.LabelFrame(body, text='Training')
+        body.add(plots, weight=1)
+        self.figure = Figure(figsize=(14, 2.6), dpi=90, facecolor=PANEL)
         self.axes = self.figure.subplots(1, 3)
         self.canvas = FigureCanvasTkAgg(self.figure, plots)
+        self.canvas.get_tk_widget().configure(highlightthickness=1, highlightbackground=LINE)
         self.canvas.get_tk_widget().pack(fill='both', expand=True)
 
         self.refresh()
@@ -525,20 +576,55 @@ class App:
         self.check_recorder()
 
     def table(self, parent, title, columns, widths):
-        frame = tk.LabelFrame(parent, text=title, font=BIG, bg='white', bd=1, relief='solid')
-        frame.pack(side='left', fill='both', expand=True, padx=(0, 8))
+        frame = ttk.LabelFrame(parent, text=title)
+        parent.add(frame, weight=1)
         tree = ttk.Treeview(frame, columns=columns, show='headings', height=9)
         for c, w in zip(columns, widths, strict=True):
-            tree.heading(c, text=c)
+            tree.heading(c, text=c[:1].upper() + c[1:], anchor='w')
             tree.column(c, width=w, anchor='w')
-        tree.pack(fill='both', expand=True, padx=4, pady=4)
+        tree.tag_configure('alt', background='#f4f7fb')
+        scroll = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        tree.pack(fill='both', expand=True)
         return tree
 
     @staticmethod
     def fill(tree, rows):
+        """Replace TREE's rows, keeping the picked row (same first three columns) picked."""
+        picked = {tuple(map(str, tree.item(i, 'values')[:3])) for i in tree.selection()}
         tree.delete(*tree.get_children())
-        for row in rows:
-            tree.insert('', 'end', values=row)
+        for i, row in enumerate(rows):
+            item = tree.insert('', 'end', values=row, tags=('alt',) if i % 2 else ())
+            if tuple(map(str, row[:3])) in picked:
+                tree.selection_add(item)
+
+    def pick_episode(self):
+        """The picked episode's frames and details in the panel beside the camera thumbnails."""
+        if not self.episodes.selection():
+            return
+        number, recorded, kind, result, length, training = map(
+            str, self.episodes.item(self.episodes.selection()[0], 'values')
+        )
+        name = self.reviewing or self.sender.session
+        session = AI / 'recorder' / 'data' / name
+        folder = (session if kind == 'demo' else session / 'rollouts') / f'episode_{number}'
+        trained = {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}.get(
+            self.sender.name(kind, folder.name)
+        )
+        if trained:
+            training = f'{training}, at step {trained["at_step"]}, {trained["human"]} human frames'
+        self.episode.open(
+            (number, recorded, kind),
+            folder if result == 'saved' else None,
+            {
+                'heading': f'Episode {number}',
+                'Recorded': recorded,
+                'Kind': f'{kind}, {result}',
+                'Length': length or 'not kept',
+                'Training': training or 'not trained',
+            },
+        )
 
     def start(self):
         if not self.recorder.running:
@@ -558,7 +644,7 @@ class App:
         if not messagebox.askyesno(
             'Reset model',
             'Start the model over from untrained weights? Episodes and models '
-            'so far are set aside on the trainer, not deleted.',
+            'so far are set aside on the training machine, not deleted.',
         ):
             return
         tr = self.trainer
@@ -598,7 +684,7 @@ class App:
         save_session(name, self.model_name, self.trainer.run)
         self.picker.config(values=saved_sessions())
         self.title.config(text=name.replace('_', ' '))
-        self.command_label.config(text=f'record with:  scripts/run_teleop.sh --session {name}', fg='#57606a')
+        self.command_label.config(text=f'record with:  scripts/run_teleop.sh --session {name}', fg=DIM)
 
     def check_recorder(self):
         """Say so in red when the newest recording is in another session's folder than this task's."""
@@ -615,7 +701,7 @@ class App:
             )
         else:
             self.command_label.config(
-                text=f'record with:  scripts/run_teleop.sh --session {self.sender.session}', fg='#57606a'
+                text=f'record with:  scripts/run_teleop.sh --session {self.sender.session}', fg=DIM
             )
         self.root.after(10_000, self.check_recorder)
 
@@ -625,7 +711,7 @@ class App:
 
         if self.trainer.status and time.time() - self.trainer.status.get('updated', 0) < 60:
             if not messagebox.askyesno(
-                'Start trainer',
+                'Start training',
                 f'{self.trainer.run} is training now. Stop it and start a new trainer (an untrained model)? '
                 'Its models are kept.',
             ):
@@ -653,7 +739,7 @@ class App:
         (runs / f'{run}.yaml').write_text(
             yaml.safe_dump({'command': command[1:], 'started': datetime.now().isoformat(timespec='seconds')})
         )
-        self.note = f'starting trainer {run}'
+        self.note = f'starting training {run}'
 
         def start():
             # One trainer at a time: any live trainer of ours on that machine stops first (two halve each other's
@@ -672,9 +758,9 @@ class App:
             with open(log, 'wb') as out:
                 done = subprocess.run(command, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             if done.returncode:
-                self.note = f'trainer {run} failed to start (logs/{log.name})'
+                self.note = f'training {run} failed to start (logs/{log.name})'
                 return
-            self.note = f'trainer {run} started'
+            self.note = f'training {run} started'
             self.trainer.use(run)
             save_session(self.sender.session, self.model_name, run)
 
@@ -683,13 +769,15 @@ class App:
     def open_sessions(self):
         """Every saved session, newest first: Resume one (it becomes this session, with its model and trainer) or
         Review it (its episodes in the table, read only; training and the robot carry on as they are)."""
-        win = tk.Toplevel(self.root, bg='white')
-        win.title('Sessions')
-        columns = ('task', 'demos', 'rollouts', 'last used', 'trainer run')
+        win = tk.Toplevel(self.root, bg=WINDOW)
+        win.title('Open session')
+        win.transient(self.root)
+        columns = ('task', 'demos', 'rollouts', 'last used', 'training run')
         tree = ttk.Treeview(win, columns=columns, show='headings', height=14)
         for c, w in zip(columns, (320, 70, 70, 150, 260), strict=True):
-            tree.heading(c, text=c)
+            tree.heading(c, text=c[:1].upper() + c[1:], anchor='w')
             tree.column(c, width=w, anchor='w')
+        tree.tag_configure('alt', background='#f4f7fb')
         for name in saved_sessions():
             folder = AI / 'recorder' / 'data' / name
             used = datetime.fromtimestamp((folder / SESSION).stat().st_mtime).strftime('%Y-%m-%d %H:%M')
@@ -697,6 +785,7 @@ class App:
                 '',
                 'end',
                 iid=name,
+                tags=('alt',) if len(tree.get_children()) % 2 else (),
                 values=(
                     name.replace('_', ' '),
                     len(list(folder.glob('episode_*/'))),
@@ -706,8 +795,8 @@ class App:
                 ),
             )
         tree.pack(fill='both', expand=True, padx=8, pady=8)
-        buttons = tk.Frame(win, bg='white')
-        buttons.pack(fill='x', padx=8, pady=(0, 8))
+        buttons = ttk.Frame(win, padding=(8, 0, 8, 8))
+        buttons.pack(fill='x')
 
         def picked(action):
             if tree.selection():
@@ -720,11 +809,11 @@ class App:
             self.session.set(name)
             self.switch()
 
-        for text, action in (('Resume', resume), ('Review', self.review)):
-            tk.Button(buttons, text=text, font=BIG, relief='solid', bd=1, command=lambda a=action: picked(a)).pack(
-                side='left', padx=4
-            )
-        tk.Button(buttons, text='Cancel', font=BIG, relief='solid', bd=1, command=win.destroy).pack(side='right')
+        ttk.Button(buttons, text='Cancel', command=win.destroy).pack(side='right')
+        for text, action in (('Review', self.review), ('Resume', resume)):
+            ttk.Button(buttons, text=text, command=lambda a=action: picked(a)).pack(side='right', padx=(0, 6))
+        win.bind('<Escape>', lambda _: win.destroy())
+        win.bind('<Return>', lambda _: picked(resume))
         tree.bind('<Double-1>', lambda _: picked(resume))
 
     def review(self, name):
@@ -732,7 +821,7 @@ class App:
         self.reviewing = None if name == self.sender.session else name
         if self.reviewing:
             self.review_label.config(text=f'Reviewing {name.replace("_", " ")}: read only. This session carries on.')
-            self.review_bar.pack(fill='x', padx=12, before=self.tables)
+            self.review_bar.pack(fill='x', before=self.tables)
         else:
             self.review_bar.pack_forget()
 
@@ -1006,7 +1095,7 @@ class App:
     def light(self, key, state, text):
         light, label = self.lights[key]
         light.config(fg=COLORS[state])
-        label.config(text=f'{key}: {text}')
+        label.config(text=text)
 
     def episode_rows(self):
         """The session's demos and rollouts, newest first: saved ones with how far each got (a rollout's
@@ -1060,14 +1149,14 @@ class App:
             elif len(parts) == 2:
                 apps.append(parts[0])
         if not cards:
-            c.create_text(8, 10, text=f'{tr.name}: no reading yet', anchor='nw', font=FONT)
+            c.create_text(8, 10, text=f'{tr.name}: no reading yet', anchor='nw', font=FONT, fill=DIM)
             return
         width = int(c['width']) - 16
         for i, (index, util, used, total, uuid) in enumerate(cards):
             y = 8 + i * 80
             util, used, total = float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
             shared = apps.count(uuid)
-            mine = ' (trainer)' if index == str(self.cfg['trainer_gpu']) else ''
+            mine = ' (training)' if index == str(self.cfg['trainer_gpu']) else ''
             c.create_text(
                 8,
                 y,
@@ -1080,9 +1169,9 @@ class App:
                 ('memory', used / total, f'{used / 1024:.1f} / {total / 1024:.0f} GB'),
             )):
                 top = y + 22 + row * 24
-                c.create_rectangle(8, top, 8 + width, top + 18, outline='#57606a')
-                color = '#cf222e' if share > 0.9 else '#1a7f37'
-                c.create_rectangle(8, top, 8 + width * min(share, 1.0), top + 18, fill=color, outline='')
+                c.create_rectangle(8, top, 8 + width, top + 18, fill='#e6e6e6', outline='#bcbcbc')
+                color = COLORS['bad'] if share > 0.9 else '#06b025'
+                c.create_rectangle(9, top + 1, 9 + (width - 2) * min(share, 1.0), top + 18, fill=color, outline='')
                 c.create_text(12, top + 9, text=f'{label}  {text}', anchor='w', font=FONT)
 
     def refresh(self):
@@ -1150,7 +1239,7 @@ class App:
             sps = s.get('steps_per_s')
             gpus = (g.split(',') for g in tr.gpu.splitlines() if g.count(',') == 4)
             usage = '  '.join(f'GPU{g[0]} {g[1].strip()} {int(g[2].split()[0]) / 1024:.0f}G' for g in gpus)
-            processes.append((tr.name, 'trainer', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
+            processes.append((tr.name, 'training', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
         se = self.sender
         ago = f'last {time.time() - se.last:.0f} s ago' if se.last else f'watching {se.shards.name}'
         processes.append((
@@ -1170,7 +1259,7 @@ class App:
             processes = [(*row[:4], 'slowest stream' if row[1] == slow[0] else row[4]) for row in processes]
         self.fill(self.processes, processes)
 
-        for topic, label in self.thumbs.items():
+        for topic, label in self.thumbs.items() if not self.episode.active else ():
             data = r.frames.get(topic)
             if data:
                 image = Image.open(io.BytesIO(data))
@@ -1187,6 +1276,11 @@ class App:
             ax.clear()
             for side in ('top', 'right'):
                 ax.spines[side].set_visible(False)
+            for side in ('left', 'bottom'):
+                ax.spines[side].set_color(LINE)
+            ax.tick_params(labelsize=8, colors=DIM)
+            ax.grid(True, color='#e6e6e6', lw=0.6)
+            ax.set_axisbelow(True)
         h = [x for x in tr.history if x[2] is not None]
         if h:
             loss.plot([x[1] for x in h], [x[2] for x in h], color='black', lw=0.8)
@@ -1194,8 +1288,8 @@ class App:
             loss.axvline(e['at_step'], color='#8c959f', lw=0.6, ls='--')
         for m in tr.models:
             loss.plot(m['trunk_step'], m['loss'] or 0, 'o', color='black', ms=4)
-        loss.set_title('training loss (dashed: episode in, dot: model out)', fontsize=10)
-        loss.set_xlabel('step')
+        loss.set_title('training loss (dashed: episode in, dot: model out)', fontsize=9, loc='left')
+        loss.set_xlabel('step', fontsize=8, color=DIM)
         h = [x for x in tr.history if x[4] is not None]
         if h:
             t0 = h[0][0]
@@ -1203,12 +1297,12 @@ class App:
             for x in h:
                 if x[5] == 'decaying':
                     lr.axvline((x[0] - t0) / 60, color='#8c959f', lw=0.6)
-        lr.set_title('learning rate (dips: a decay making a model)', fontsize=10)
-        lr.set_xlabel('minutes')
+        lr.set_title('learning rate (dips: a decay making a model)', fontsize=9, loc='left')
+        lr.set_xlabel('minutes', fontsize=8, color=DIM)
         eps = (tr.status or {}).get('episodes', [])
         human.bar(range(1, len(eps) + 1), [e['human'] for e in eps], color='black', width=0.6)
-        human.set_title('human frames per episode trained', fontsize=10)
-        human.set_xlabel('episode')
+        human.set_title('human frames per episode trained', fontsize=9, loc='left')
+        human.set_xlabel('episode', fontsize=8, color=DIM)
         self.figure.tight_layout()
         self.canvas.draw_idle()
         self.root.after(3000, self.redraw)
