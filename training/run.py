@@ -118,16 +118,15 @@ def job_script(
     run: training reads every video frame many times, and reading them from a cluster's shared filesystem
     left the GPU idle (0.08 steps/s, about 1 TB read for a 1 GB dataset).
     """
-    data = f'$DATA/{recipe["dataset"].split("/")[-1]}@{recipe["revision"]}'
-    local = [data]
-    command = [
-        'python',
-        '-m',
-        'training.train',
-        '--dataset_repo_id',
-        recipe['dataset'],
-        '--dataset_dir',
-        data.replace('$DATA', '$LOCAL'),
+    local = []
+    fetch = []
+    command = ['python', '-m', 'training.train']
+    if recipe.get('dataset'):
+        data = f'$DATA/{recipe["dataset"].split("/")[-1]}@{recipe["revision"]}'
+        local.append(data)
+        fetch.append((recipe['dataset'], 'dataset', recipe['revision'], data))
+        command += ['--dataset_repo_id', recipe['dataset'], '--dataset_dir', data.replace('$DATA', '$LOCAL')]
+    command += [
         '--video_backend',
         'torchcodec',
         '--output_dir',
@@ -135,9 +134,8 @@ def job_script(
         '--wandb_name',
         run,
         '--ckpt_repo_id',
-        f'{recipe["hub_owner"]}/{run}_ckpt',
+        f'{recipe.get("hub_owner") or "local"}/{run}_ckpt',
     ]
-    fetch = [(recipe['dataset'], 'dataset', recipe['revision'], data)]
     if recipe.get('init_from'):
         init_rev = recipe.get('init_revision') or 'main'
         model = f'$DATA/{recipe["init_from"].split("/")[-1]}@{init_rev}'
@@ -176,6 +174,12 @@ def job_script(
         f"s('{repo}', repo_type='{kind}', revision='{rev}', local_dir='{path}')\""
         for repo, kind, rev, path in fetch
     )
+    copy_local = (
+        f'cp -r {" ".join(f"{chr(34)}{d}{chr(34)}" for d in local)} "$LOCAL"/\n'
+        'echo "Datasets copied to the node\'s disk: $LOCAL ($(du -sh "$LOCAL" | cut -f1), $(df --output=source "$LOCAL" | tail -1))"'
+        if local
+        else ':'
+    )
     script = f"""#!/bin/bash
 # Training job {run}: written by rethought_ai training/run.py; meta.json beside it is its record.
 set -uo pipefail
@@ -195,8 +199,7 @@ set -e
 {downloads}
 mkdir -p "$LOCAL"
 trap 'rm -r -- "$LOCAL"' EXIT  # this run's own copy; the download in $DATA stays
-cp -r {' '.join(f'"{d}"' for d in local)} "$LOCAL"/
-echo "Datasets copied to the node's disk: $LOCAL ($(du -sh "$LOCAL" | cut -f1), $(df --output=source "$LOCAL" | tail -1))"
+{copy_local}
 set +e
 cd {code}/{TRAINER}
 export PYTHONPATH={code}/{SHARED}${{PYTHONPATH:+:$PYTHONPATH}}
@@ -266,10 +269,11 @@ def start(args) -> None:
     for assignment in args.set:
         apply_set(recipe, assignment)
     srv = server('smoke' if args.smoke else args.on)
-    if (recipe.get('train') or {}).get('live_dir') and not recipe.get('dataset') and srv.get('live_dataset'):
+    is_live = bool((recipe.get('train') or {}).get('live_dir'))
+    if is_live and not recipe.get('dataset') and srv.get('live_dataset'):
         recipe['dataset'] = srv['live_dataset']
         recipe['revision'] = srv.get('live_revision', 'main')
-    if not recipe.get('dataset') or not recipe.get('revision'):
+    if not is_live and (not recipe.get('dataset') or not recipe.get('revision')):
         sys.exit(f'{args.recipe} names no dataset: --set dataset=OWNER/NAME --set revision=COMMIT')
     run = f'smoke_{args.run}' if args.smoke else args.run
     if not re.fullmatch(r'[A-Za-z0-9_-]+', run):
@@ -282,7 +286,6 @@ def start(args) -> None:
     if not git(LEROBOT, 'branch', '-r', '--contains', lerobot):
         sys.exit(f'rethought_lerobot {lerobot[:12]} is not pushed: a run must be reproducible from public code')
     trainer = git(ROOT, 'rev-parse', 'HEAD')
-    is_live = bool((recipe.get('train') or {}).get('live_dir'))
     if not is_live and not git(ROOT, 'branch', '-r', '--contains', trainer):
         sys.exit(f'rethought_ai {trainer[:12]} is not pushed: a run must be reproducible from public code')
     if args.gpu is not None:

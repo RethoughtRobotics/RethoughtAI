@@ -276,7 +276,8 @@ class Trainer:
             'echo; nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader 2>/dev/null || true'
         )
         if self.run is None:
-            self.starting = 'not started'
+            if not self.starting:
+                self.starting = 'not started'
             try:
                 res = self.exec(gpu_cmd, capture_output=True, text=True, timeout=20)
                 if res.returncode == 0:
@@ -765,7 +766,10 @@ class App:
         runs = AI / 'recorder' / 'data' / self.sender.session / 'trainer_runs'
         runs.mkdir(parents=True, exist_ok=True)
         self.stop_policy()
-        self.note = f'starting {run}'
+        self.note = f'starting {run}...'
+        self.trainer.starting = 'starting...'
+        self.trainer.error = None
+        self._set_status()
 
         if self.trainer.is_local:
             run_dir = Path(self.trainer.root) / run
@@ -827,11 +831,18 @@ class App:
         )
 
         def _launch():
+            self.trainer.starting = 'stopping previous...'
             self.trainer.exec('pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5', capture_output=True, timeout=60)
+            self.trainer.starting = 'submitting job...'
             with open(log, 'wb') as out:
                 done = subprocess.run(cmd, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             if done.returncode:
-                self.note = f'trainer failed (logs/{log.name})'
+                tail = [ln.strip() for ln in log.read_text(errors='ignore').splitlines() if ln.strip()]
+                err = tail[-1][:140] if tail else f'exit {done.returncode}'
+                self.trainer.starting = 'failed'
+                self.trainer.error = err
+                self.note = f'train failed: {err}'
+                self.root.after(0, lambda msg=err: messagebox.showerror('Training failed', f'{msg}\n\nLog: {log}'))
                 return
             self.note = ''
             self.trainer.use(run)
@@ -1220,7 +1231,7 @@ class App:
             ),
         ]
         if tr.error:
-            processes.append((tr.name, 'training', 'unreachable', ''))
+            processes.append((tr.name, 'training', f'error: {tr.error[:40]}', ''))
         elif s is None:
             processes.append((tr.name, 'training', tr.starting or 'connecting', ''))
         else:

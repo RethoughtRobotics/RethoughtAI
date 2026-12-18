@@ -425,6 +425,39 @@ def train(args):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # ── episode split ─────────────────────────────────────────────────────────
+    if args.live_dir and not args.dataset_repo_id:
+        live = Path(args.live_dir)
+        live_eps = live / 'episodes'
+        live_eps.mkdir(parents=True, exist_ok=True)
+        logger.info(f'live: waiting for first episode in {live_eps} to infer dataset shapes')
+        first = None
+        while first is None:
+            tmp = live / 'status.json.tmp'
+            tmp.write_text(
+                json.dumps(
+                    dict(
+                        phase='waiting',
+                        step=0,
+                        models=0,
+                        owed=0,
+                        episodes=[],
+                        min_episodes=max(1, args.live_min_episodes),
+                        loss=None,
+                        updated=time.time(),
+                        lr=args.lr or 0.0,
+                    )
+                )
+            )
+            tmp.replace(live / 'status.json')
+            ready = [d for d in sorted(live_eps.iterdir()) if (d / 'done.json').exists()]
+            if ready:
+                first = ready[0]
+            else:
+                time.sleep(2)
+        args.dataset_repo_id = f'live/{first.name}'
+        args.dataset_dir = str(first)
+        logger.info(f'live: using {first.name} as template dataset')
+
     dataset_dir = Path(args.dataset_dir) if args.dataset_dir else None
     total_episodes = LeRobotDatasetMetadata(args.dataset_repo_id, root=dataset_dir).total_episodes
     try:
@@ -1413,7 +1446,7 @@ def live_rounds(
 def parse_args():
     p = argparse.ArgumentParser(description='Train ACT or SmolVLA on CupToContainer')
     p.add_argument('--policy_type', choices=['smolvla', 'multi_task_dit'], required=True)
-    p.add_argument('--dataset_repo_id', required=True, help='e.g. <user>/<dataset>')
+    p.add_argument('--dataset_repo_id', default=None, help='e.g. <user>/<dataset> (optional with --live_dir)')
     p.add_argument(
         '--dataset_dir', default=None, help='Local dataset root; defaults to the HF cache (downloads if missing)'
     )
@@ -1703,6 +1736,8 @@ def parse_args():
         help='Correction episodes held out for validation (default: none, every one trains)',
     )
     args = p.parse_args()
+    if not args.dataset_repo_id and not args.live_dir:
+        p.error('--dataset_repo_id is required unless --live_dir is set')
     if args.decay_frac is not None and not 0 < args.decay_frac < 1:
         p.error('--decay_frac must be in (0, 1)')
     if args.decay_at and args.schedule != 'wsd':
