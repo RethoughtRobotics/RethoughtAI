@@ -196,7 +196,7 @@ if [[ -n "$SERVER" ]]; then
     LAUNCH+=" serve:=false"
 fi
 tmux new-session -d -s "$SESSION" -c "$PWD" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" -e CONFIG="$CONFIG" \
-    "source launch/env.sh; echo 'Model: $MODEL'; $LAUNCH; read -rp 'Policy stopped. Enter to close.'"
+    "source launch/env.sh; echo 'Model: $MODEL'; $LAUNCH; tmux kill-session -t $(printf %q "$SESSION") 2>/dev/null || true"
 tmux split-window -v -l 8 -t "$SESSION" -c "$PWD" -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" -e CONFIG="$CONFIG"
 for _ in $(seq 50); do [[ -n "$(tmux capture-pane -p -t "$SESSION":0.1 | tr -d "[:space:]")" ]] && break; sleep 0.1; done
 # typed at the prompt, not entered; a non-default domain spelled out (shell rc files may unset it)
