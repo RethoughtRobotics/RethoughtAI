@@ -568,7 +568,7 @@ def _export_episodes(
                 np.concatenate([eps[a].target_p[k], poses[a][3][k], grip_action(a)]) for a in arms
             ]).astype(np.float32)
             if intervention:
-                row['intervention'] = np.array([eps[arm].intervention[k]], dtype=np.float32)
+                row['intervention'] = np.array([max(eps[a].intervention[k] for a in arms)], dtype=np.float32)
             if intervention and first.offset is not None:  # a takeover bag among nudge bags: no nudge
                 nudged = eps[arm].offset
                 row['correction.offset'] = (np.zeros(6) if nudged is None else nudged[k]).astype(np.float32)
