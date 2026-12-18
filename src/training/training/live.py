@@ -286,13 +286,22 @@ class Trainer:
             time.sleep(3)
 
     def _poll_once(self):
+        gpu_cmd = (
+            'nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,uuid --format=csv,noheader 2>/dev/null || true; '
+            'echo; nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader 2>/dev/null || true'
+        )
         if self.run is None:
             self.starting = 'not started'
+            try:
+                res = self.exec(gpu_cmd, capture_output=True, text=True, timeout=20)
+                if res.returncode == 0:
+                    self.gpu, self.error = res.stdout.strip(), None
+            except Exception as e:
+                self.error = str(e).splitlines()[-1] if str(e) else type(e).__name__
             return
         cmd = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
-            'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,uuid --format=csv,noheader 2>/dev/null || true; '
-            'echo; nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader 2>/dev/null || true; '
+            f'echo ===; {gpu_cmd}; '
             f'echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
         )
         try:
