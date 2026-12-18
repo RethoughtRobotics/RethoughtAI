@@ -1,14 +1,4 @@
-"""Live correction rounds: one window to run a session, watch it and pick the model the robot serves.
-
-    scripts/live_train
-
-The task is typed (or picked) in the window: its name is the prompt, the recorder's session and the folder that
-keeps the session's files. What every task shares is training/live.yaml.
-
-The window starts and stops only the processes it owns (the rollout recorder and the policy). It reads the trainer
-on the GPU machine (train.py --live_dir, its status.json and models) over ssh, the robot's topics over ROS: the
-stick's labels on /policy/both/episode, the cameras the policy sees, and their rates.
-"""
+"""Live correction training GUI (`scripts/live_train`)."""
 
 import importlib.util
 import io
@@ -24,7 +14,7 @@ import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import yaml
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -35,50 +25,54 @@ from inference.cli import LOAD_TOPIC
 from inference.cli import MODEL_TOPIC as POLICY_MODEL
 from training.episode_view import EpisodePanel
 
-AI = Path(__file__).resolve().parents[3]  # the rethought_ai checkout
-SDK = AI.parent / 'baxter_sdk'
-EPISODE_TOPIC = '/policy/both/episode'
+AI = Path(__file__).resolve().parents[3]
 CAMERAS = {
-    'third eye (inpainted)': '/cameras/third_eye/color/image_raw_inpainted/compressed',
+    'third eye': '/cameras/third_eye/color/image_raw_inpainted/compressed',
     'left hand': '/cameras/left_hand_camera/image/processed/compressed',
     'right hand': '/cameras/right_hand_camera/image/processed/compressed',
 }
 RATES = {'joint states': '/robot/joint_states', **CAMERAS}
-NAVIGATOR = '/robot/navigators/left_navigator/state'  # free: the right one's OK homes the arms (run_teleop.sh)
-RIGHT_LIGHTS = ('right_inner_light', 'right_outer_light')  # policy mode's state (App.navigate)
-LIGHT = 'left_outer_light'  # the inner one is the recorder's recording light
-ENGAGED = '/policy/both/engaged'  # the runtime driving the arms: no model is swapped then
-PRESS_GAP = 0.3  # s; Baxter's navigator buttons bounce on release
-# The policy server's inputs (about 9 MB/s of camera frames and states) share the link to the trainer's machine;
-# an episode sent at full rate stalled them all for up to 2 s, longer than a plan.
-UPLOAD_KBPS = 1500
-RESET = 'live_reset'
-SESSION = 'session.json'  # in the session's folder: its prompt and the trainer's model it trains  # in the session's folder: the time of the window's last Reset model; older episodes are hidden
-MODEL_TOPIC = '/live/model'  # recorder.screen.MODEL_TOPIC: the screen draws what the selector says
-MODE_TOPIC = '/live/mode'  # recorder.screen.MODE_TOPIC: 'policy' draws the policy mode's border and banner
-RECORDING = '/recorder/recording'  # recorder.trigger.RECORDING_TOPIC: latched, True while an episode records
+NAVIGATOR = '/robot/navigators/left_navigator/state'
+RIGHT_LIGHTS = ('right_inner_light', 'right_outer_light')
+LIGHT = 'left_outer_light'
+ENGAGED = '/policy/both/engaged'
 ENGAGE = '/policy/both/engage'
-SERVER_LOAD = 180.0  # s, the most a served model may take to load before the window calls the load failed
-HOME = '/vive/right/b_button'  # B: the policy lets go of the robot until the next rollout starts (the model stays)
-THUMB = 300  # px wide
-# A desktop utility's look (RQT, WinForms): system grey window, white data panels, one accent, small type.
+MODEL_TOPIC = '/live/model'
+MODE_TOPIC = '/live/mode'
+RECORDING = '/recorder/recording'
+HOME = '/vive/right/b_button'
+
+PRESS_GAP = 0.3
+UPLOAD_KBPS = 1500
+SERVER_LOAD = 180.0
+STALE = 10.0
+RESET = 'live_reset'
+SESSION = 'session.json'
+
+THUMB = 300
 FONT = ('DejaVu Sans', 10)
 BOLD = ('DejaVu Sans', 10, 'bold')
 WINDOW, PANEL, LINE, DIM, ACCENT = '#f0f0f0', '#ffffff', '#a0a0a0', '#5a5a5a', '#0078d7'
-COLORS = {'ok': '#1a7f37', 'busy': '#b08800', 'off': '#8c959f', 'bad': '#cf222e'}
-STALE = 10.0  # s without a trainer status update before it shows as stalled
 
 
 def run_py():
-    """training/run.py as a module: its server() and ssh() reach the GPU machine named in server.yaml."""
     spec = importlib.util.spec_from_file_location('run_py', AI / 'training' / 'run.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
+def ssh_run(host: str, command: str, **kwargs):
+    return subprocess.run(['ssh', '-o', 'BatchMode=yes', host, command], **kwargs)
+
+
+def _proc_running(pattern: str) -> bool:
+    out = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
+    return any(pattern in line and 'bash -c' not in line for line in out.splitlines())
+
+
 class Owned:
-    """A process this window started, in its own process group, stopped by SIGINT to that group."""
+    """Subprocess in its own process group, stopped cleanly with SIGINT."""
 
     def __init__(self, log: Path):
         self.log, self.proc = log, None
@@ -111,14 +105,10 @@ class Owned:
 
 
 class Selector:
-    """Which live model the left navigator picks and which one is served.
-
-    The wheel scrolls through models 1..N, following the newest until turned away from it; OK serves the one
-    picked, Back the one served before it. Each returns the model to serve, or None when there is nothing to do.
-    """
+    """Model selector driven by the left navigator wheel, OK, and Back buttons."""
 
     def __init__(self):
-        self.choice = None  # None: the newest
+        self.choice = None
         self.serving = self.previous = self.wheel = None
 
     def picked(self, n):
@@ -126,7 +116,7 @@ class Selector:
 
     def turn(self, wheel, n):
         if self.wheel is not None and n:
-            step = (wheel - self.wheel + 128) % 256 - 128  # the wheel's count wraps at 256
+            step = (wheel - self.wheel + 128) % 256 - 128
             new = min(max(1, self.picked(n) + step), n)
             self.choice = None if new == n else new
         self.wheel = wheel
@@ -147,50 +137,45 @@ class Selector:
 
 
 def newest_due(selector, n, busy, rollout):
-    """Whether newest model N should go to the server now: the wheel follows the newest, another is served, no load
-    or swap is under way, and no rollout runs (a rollout runs one model throughout)."""
+    """True when newest model N should be served (wheel tracks latest and no rollout/load is active)."""
     return bool(n) and selector.choice is None and selector.serving != n and not busy and not rollout
 
 
 class Robot:
-    """The robot's topics, from a ROS thread: the stick's labels, the latest camera frames and topic rates."""
+    """ROS 2 bridge running on a background spin thread."""
 
     def __init__(self):
         import rclpy
         from baxter_core_msgs.msg import DigitalOutputCommand, NavigatorState
         from rclpy.qos import DurabilityPolicy, QoSProfile
         from sensor_msgs.msg import CompressedImage, JointState
-        from std_msgs.msg import Bool, String
-
-        self.Command, self.String = DigitalOutputCommand, String
-        self.events = []  # ('wheel', count) | ('ok',) | ('back',), taken by the window
-        self.engaged = False
-        self._pressed, self._last_press = [False, False, False], 0.0
-        self.recording = False
-        self.labels = []  # (wall time, label)
-        self.frames = {}  # topic -> JPEG bytes
-        self.stamps = {t: [] for t in RATES.values()}
-        rclpy.init()
-        node = rclpy.create_node('live_train_window')
-        node.create_subscription(String, EPISODE_TOPIC, lambda m: self.labels.append((time.time(), m.data)), 10)
-        for topic in CAMERAS.values():
-            node.create_subscription(CompressedImage, topic, lambda m, t=topic: self._frame(t, m), 1)
-        node.create_subscription(JointState, RATES['joint states'], lambda m: self._tick(RATES['joint states']), 1)
-        node.create_subscription(NavigatorState, NAVIGATOR, self._navigator, 10)
-        node.create_subscription(Bool, ENGAGED, lambda m: setattr(self, 'engaged', m.data), 1)
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.model_pub = node.create_publisher(String, MODEL_TOPIC, latched)
-        self.models_announced = set()  # every server's latched /policy/model (another machine's may be there too)
-        node.create_subscription(String, POLICY_MODEL, lambda m: self.models_announced.add(m.data), latched)
-        self.mode_pub = node.create_publisher(String, MODE_TOPIC, latched)
-        self.load_pub = node.create_publisher(String, LOAD_TOPIC, 10)
-        from std_msgs.msg import Empty
-
-        node.create_subscription(Empty, HOME, lambda _: self.events.append(('home',)), 10)
-        node.create_subscription(Bool, RECORDING, self._recorded, latched)
+        from std_msgs.msg import Bool, Empty, String
         from std_srvs.srv import SetBool
 
-        self.SetBool = SetBool
+        self.Command, self.String, self.SetBool = DigitalOutputCommand, String, SetBool
+        self.events = []
+        self.engaged = False
+        self.recording = False
+        self._pressed, self._last_press = [False, False, False], 0.0
+        self.frames = {}
+        self.stamps = {t: [] for t in RATES.values()}
+        self.models_announced = set()
+
+        rclpy.init()
+        node = rclpy.create_node('live_train_window')
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        for topic in CAMERAS.values():
+            node.create_subscription(CompressedImage, topic, lambda m, t=topic: self._frame(t, m), 1)
+        node.create_subscription(JointState, RATES['joint states'], lambda _: self._tick(RATES['joint states']), 1)
+        node.create_subscription(NavigatorState, NAVIGATOR, self._navigator, 10)
+        node.create_subscription(Bool, ENGAGED, lambda m: setattr(self, 'engaged', m.data), 1)
+        node.create_subscription(String, POLICY_MODEL, lambda m: self.models_announced.add(m.data), latched)
+        node.create_subscription(Empty, HOME, lambda _: self.events.append(('home',)), 10)
+        node.create_subscription(Bool, RECORDING, self._recorded, latched)
+
+        self.model_pub = node.create_publisher(String, MODEL_TOPIC, latched)
+        self.mode_pub = node.create_publisher(String, MODE_TOPIC, latched)
+        self.load_pub = node.create_publisher(String, LOAD_TOPIC, 10)
         self.engage_client = node.create_client(SetBool, ENGAGE)
         self.io = node.create_publisher(DigitalOutputCommand, '/robot/digital_io/command', 10)
         threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
@@ -211,7 +196,6 @@ class Robot:
             self.events.append(('recording', self.recording))
 
     def engage(self, on):
-        """Engage or release the policy runtime, as scripts/start and scripts/stop do."""
         if self.engage_client.service_is_ready():
             self.engage_client.call_async(self.SetBool.Request(data=bool(on)))
 
@@ -219,7 +203,6 @@ class Robot:
         self.mode_pub.publish(self.String(data=mode))
 
     def show_model(self, text):
-        """Two lines on Baxter's head screen, drawn by the recorder's or runtime's screen (recorder.screen)."""
         self.model_pub.publish(self.String(data=text))
 
     def light(self, on, name=LIGHT):
@@ -227,11 +210,9 @@ class Robot:
 
     @property
     def driving(self):
-        """Engaged, by a runtime that is running: a stopped runtime's last latched message says nothing."""
         return self.engaged and self.engage_client.service_is_ready()
 
     def load(self, path):
-        """Ask the running policy server to swap to checkpoint `path` (inference.cli.LOAD_TOPIC)."""
         self.load_pub.publish(self.String(data=path))
 
     def _tick(self, topic):
@@ -246,12 +227,12 @@ class Robot:
         self._tick(topic)
 
     def rate(self, topic) -> float:
-        stamps = [t for t in self.stamps[topic] if t > time.time() - 2.0]
-        return len(stamps) / 2.0
+        cutoff = time.time() - 2.0
+        return sum(t > cutoff for t in self.stamps[topic]) / 2.0
 
 
 class Trainer:
-    """The live trainer's status, models and GPU, read over ssh every few seconds in a thread."""
+    """Polls remote trainer status, models, and GPU metrics over SSH."""
 
     def __init__(self, cfg, run):
         srv = run_py().server(cfg['trainer_on'])
@@ -261,13 +242,12 @@ class Trainer:
         threading.Thread(target=self._poll, daemon=True).start()
 
     def use(self, run):
-        """Watch trainer run RUN (None: none yet) from now on."""
         self.run = run
         self.run_dir = f'{self.root}/runs/{run}' if run else None
         self.live = f'{self.run_dir}/live' if run else None
-        self.starting = None  # the job log's last line until the trainer writes its status
+        self.starting = None
         self.status, self.models, self.gpu, self.error = None, [], '', None
-        self.history = []  # (time, step, loss, owed, lr, phase)
+        self.history = []
 
     def _poll(self):
         while True:
@@ -276,17 +256,17 @@ class Trainer:
 
     def _poll_once(self):
         if self.run is None:
-            self.starting = 'not started: Start training'
+            self.starting = 'not started'
             return
-        command = (
+        cmd = (
             f'cat {self.live}/status.json 2>/dev/null || echo; echo ===; cat {self.live}/models/*/info.json 2>/dev/null; echo; '
             'echo ===; nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total,uuid --format=csv,noheader; '
             'echo; nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader; '
             f'echo ===; tail -n 1 {self.run_dir}/job.log 2>/dev/null | cut -c1-160'
         )
         try:
-            run, out = self.run, self.ssh(self.host, command)
-            if run != self.run:  # switched to another run while this one was read
+            run, out = self.run, self.ssh(self.host, cmd)
+            if run != self.run:
                 return
             status, models, gpu, log = out.split('===')
             self.starting = log.strip().split(' INFO ')[-1] or 'job not started'
@@ -296,17 +276,14 @@ class Trainer:
             self.status = json.loads(status)
             self.models = [json.loads(line) for line in models.replace('}{', '}\n{').splitlines() if line.strip()]
             s = self.status
-            if not self.history or self.history[-1][0] != s['updated']:  # a decay moves no trunk step
+            if not self.history or self.history[-1][0] != s['updated']:
                 self.history.append((s['updated'], s['step'], s['loss'], s['owed'], s.get('lr'), s['phase']))
-        except Exception as e:  # a lost connection shows in the window; the next poll retries
+        except Exception as e:
             self.error = str(e).splitlines()[-1] if str(e) else type(e).__name__
 
 
 class Sender:
-    """Sends each demo the session's exporter finishes (a shard with done.json) to the trainer's inbox.
-
-    The shard goes over first and its done.json last, so the trainer never reads a half-sent episode.
-    """
+    """Rsyncs finished episode shards (with done.json last) to the trainer inbox."""
 
     def __init__(self, session, trainer):
         self.trainer = trainer
@@ -315,18 +292,15 @@ class Sender:
         threading.Thread(target=self._send, daemon=True).start()
 
     def use(self, session):
-        """Send SESSION's exports (run_teleop.sh --session SESSION) the trainer does not have, earlier ones too."""
         datasets = AI / 'recorder' / 'data' / 'datasets'
         self.shards = datasets / f'{session}_measured_lead6_inpainted.shards'
         self.rollout_shards = datasets / f'{session}_rollouts_measured_lead6_inpainted.shards'
         self.session, self.sent = session, []
 
     def name(self, kind, episode):
-        """The trainer's name for a demo or rollout: unique across sessions, the session (its prompt) first."""
         return f'{self.session}_{episode}' if kind == 'demo' else f'{self.session}_{episode.replace("_", "_rollout_")}'
 
     def _finished(self):
-        """(kind, shard) of every finished export: demos whole, rollouts with their corrected frames marked."""
         return {
             (kind, d)
             for kind, root in (('demo', self.shards), ('rollout', self.rollout_shards))
@@ -337,10 +311,10 @@ class Sender:
     def _send(self):
         sent_to = None
         while True:
-            if self.trainer.run is None:  # no trainer yet: the episodes wait here
+            if self.trainer.run is None:
                 time.sleep(2)
                 continue
-            if self.trainer.run != sent_to:  # a new trainer has none of them, whatever went to the one before
+            if self.trainer.run != sent_to:
                 self.sent, sent_to = [], self.trainer.run
             have = {e['name'] for e in (self.trainer.status or {}).get('episodes', [])}
             for kind, src in sorted(self._finished(), key=lambda x: str(x[1])):
@@ -354,25 +328,22 @@ class Sender:
                     subprocess.run([*rsync, str(src / 'done.json'), dst], check=True, capture_output=True)
                     self.sent.append(sent)
                     self.last, self.error = time.time(), None
-                except subprocess.CalledProcessError as e:  # shown in the window; the next pass retries
+                except subprocess.CalledProcessError as e:
                     self.error = e.stderr.decode().strip().splitlines()[-1] if e.stderr else str(e)
             time.sleep(2)
 
 
 def saved_sessions():
-    """The sessions saved so far (recorder/data/NAME/session.json), newest first."""
     files = sorted((AI / 'recorder' / 'data').glob(f'*/{SESSION}'), key=lambda f: -f.stat().st_mtime)
     return [f.parent.name for f in files]
 
 
 def read_session(name):
-    """A session's session.json ({} if unsaved): its prompt, the trainer's model it trains, the trainer run."""
     f = AI / 'recorder' / 'data' / name / SESSION
     return json.loads(f.read_text()) if f.exists() else {}
 
 
 def session_model(name):
-    """The trainer's model a session trains: its session.json's, or one named after the session."""
     return read_session(name).get('model', name)
 
 
@@ -386,7 +357,6 @@ def save_session(name, model, trainer_run=None):
 
 
 def theme(root):
-    """ttk's clam theme dressed as a desktop utility: flat grey chrome, sunken white panels, square corners."""
     root.configure(bg=WINDOW)
     root.option_add('*tearOff', False)
     root.option_add('*Font', FONT)
@@ -405,79 +375,43 @@ def theme(root):
         selectforeground='white',
         focuscolor=ACCENT,
     )
-    style.configure('TButton', padding=(10, 2), background='#e1e1e1', bordercolor='#adadad')
+    style.configure('TButton', padding=(8, 2), background='#e1e1e1', bordercolor='#adadad')
     style.map('TButton', background=[('pressed', '#cce4f7'), ('active', '#e5f1fb')], bordercolor=[('active', ACCENT)])
     style.configure('TLabelframe', bordercolor='#c4c4c4', relief='groove', padding=4)
     style.configure('TLabelframe.Label', font=BOLD)
     style.configure('Treeview', background=PANEL, fieldbackground=PANEL, rowheight=20, bordercolor=LINE)
     style.configure('Treeview.Heading', background='#e9e9e9', relief='raised', padding=(4, 1))
     style.map('Treeview', background=[('selected', ACCENT)], foreground=[('selected', 'white')])
-    style.configure('Status.TLabel', relief='sunken', padding=(6, 1), foreground=DIM)
     style.configure('Info.TFrame', background='#fff4ce')
     style.configure('Info.TLabel', background='#fff4ce')
     style.configure('TCombobox', fieldbackground=PANEL, padding=1)
 
 
-class WindowTitle:
-    """The session's name, in the window's title bar (a desktop utility has no banner heading)."""
-
-    def __init__(self, root):
-        self.root = root
-
-    def config(self, text):
-        self.root.title(f'{text} - Live training')
-
-
 class App:
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        session = (saved_sessions() or ['New_task'])[0]  # the last task worked on
+        session = (saved_sessions() or ['New_task'])[0]
         self.run = Path(cfg['root']) / f'{session}_{datetime.now():%Y%m%d_%H%M}'
-        self.recorder = Owned(self.run / 'logs' / 'recorder.log')
         self.session_recorder = Owned(self.run / 'logs' / 'episode_recorder.log')
         self.demo_exporter = Owned(self.run / 'logs' / 'demo_export.log')
         self.rollout_exporter = Owned(self.run / 'logs' / 'rollout_export.log')
-        self.policy = Owned(self.run / 'logs' / 'policy.log')
-        self.serving = None  # nothing is served until the trainer makes a model and one is picked
-        self.bags = 0
+
         self.robot = Robot()
-        # The run the session last trained on (Start trainer records it), else the config's.
         self.trainer = Trainer(cfg, read_session(session).get('trainer_run'))
         self.sender = Sender(session, self.trainer)
-        self.selector, self.loading, self.note = Selector(), None, ''
-        # A server this window started is up: a new model goes to it as a swap (inference.swap), which nobody
-        # waits for; `swapping` is the model on its way while the one before keeps serving.
-        self.server_up, self.swapping = False, None
-        self._session_gen = 0  # bumped on session/model reset so stale background serve() threads abort
-        self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
-        self._asked = 0.0  # when the window last asked the runtime to engage or release
-        self.held_off = False  # B was pressed: no engaging until the next rollout starts
-        self._mode_shown = None
-        self._right = None  # the right arm's lights as last set
-        self.load_started, self.load_seconds = 0.0, 25.0  # the bar's estimate: the last load's duration
-        self._light, self._screen = None, None
+        self.selector, self.loading, self.swapping, self.note = Selector(), None, None, ''
+        self.server_up = False
+        self._session_gen = 0
+        self.mode = 'hand'
+        self._asked = 0.0
+        self.held_off = False
+        self._mode_shown = self._right = self._light = self._screen = None
+        self.load_started, self.load_seconds = 0.0, 25.0
 
         root = self.root = tk.Tk()
-        root.geometry('1500x1000')
+        root.geometry('1440x920')
         root.protocol('WM_DELETE_WINDOW', self.close)
         theme(root)
-        self.title = WindowTitle(root)
-
-        menu = tk.Menu(root)
-        session_menu, robot_menu, trainer_menu = tk.Menu(menu), tk.Menu(menu), tk.Menu(menu)
-        menu.add_cascade(label='Session', menu=session_menu, underline=0)
-        menu.add_cascade(label='Robot', menu=robot_menu, underline=0)
-        menu.add_cascade(label='Training', menu=trainer_menu, underline=0)
-        session_menu.add_command(label='Open session...', accelerator='Ctrl+O', command=self.open_sessions)
-        session_menu.add_command(label='Save and switch', accelerator='Ctrl+S', command=self.switch)
-        session_menu.add_command(label='Back to this session', command=lambda: self.review(None))
-        session_menu.add_separator()
-        session_menu.add_command(label='Exit', command=self.close)
-        robot_menu.add_command(label='Start session', accelerator='F5', command=self.start)
-        robot_menu.add_command(label='Stop', accelerator='Shift+F5', command=self.stop)
-        trainer_menu.add_command(label='Start training...', command=self.start_trainer)
-        trainer_menu.add_command(label='Reset model...', command=self.reset)
-        root.config(menu=menu)
         root.bind('<Control-o>', lambda _: self.open_sessions())
         root.bind('<Control-s>', lambda _: self.switch())
         root.bind('<F5>', lambda _: self.start())
@@ -488,28 +422,27 @@ class App:
         ttk.Button(bar, text='Start session', command=self.start).pack(side='left')
         ttk.Button(bar, text='Stop', command=self.stop).pack(side='left', padx=(4, 0))
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
-        ttk.Button(bar, text='Start training...', command=self.start_trainer).pack(side='left')
-        ttk.Button(bar, text='Reset model...', command=self.reset).pack(side='left', padx=(4, 0))
+        ttk.Button(bar, text='Start training', command=self.start_trainer).pack(side='left')
+        ttk.Button(bar, text='Reset model', command=self.reset).pack(side='left', padx=(4, 0))
         ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
         ttk.Label(bar, text='Session:').pack(side='left')
         self.session = tk.StringVar(value=session)
-        self.model_name = session_model(session)  # the trainer's model: named by the session it began in
-        # A saved session to pick, or a new name typed in: the next task.
-        self.picker = ttk.Combobox(bar, textvariable=self.session, width=36, values=saved_sessions())
+        self.model_name = session_model(session)
+        self.picker = ttk.Combobox(bar, textvariable=self.session, width=32, values=saved_sessions())
         self.picker.pack(side='left', padx=(4, 8))
         self.fresh = tk.BooleanVar(value=False)
-        for text, value in (('Continue this model', False), ('New model', True)):
+        for text, value in (('Continue', False), ('New model', True)):
             ttk.Radiobutton(bar, text=text, variable=self.fresh, value=value).pack(side='left', padx=(0, 6))
-        ttk.Button(bar, text='Save and switch', command=self.switch).pack(side='left', padx=(2, 4))
-        ttk.Button(bar, text='Open session...', command=self.open_sessions).pack(side='left')
+        ttk.Button(bar, text='Switch', command=self.switch).pack(side='left', padx=(2, 4))
+        ttk.Button(bar, text='Open...', command=self.open_sessions).pack(side='left')
         ttk.Separator(root).pack(fill='x')
 
         status = ttk.Frame(root)
         status.pack(side='bottom', fill='x')
-        self.command_label = tk.Label(status, font=FONT, bg=WINDOW, fg=DIM, anchor='w', relief='sunken', bd=1)
-        self.command_label.pack(side='left', fill='x', expand=True, padx=(2, 0), pady=2)
+        self.status_label = tk.Label(status, font=FONT, bg=WINDOW, fg=DIM, anchor='w', relief='sunken', bd=1)
+        self.status_label.pack(side='left', fill='x', expand=True, padx=2, pady=2)
 
-        self.reviewing = None  # a session whose episodes the table shows, read only, instead of this one's
+        self.reviewing = None
         self.review_bar = ttk.Frame(root, style='Info.TFrame', padding=(8, 3))
         self.review_label = ttk.Label(self.review_bar, style='Info.TLabel')
         self.review_label.pack(side='left')
@@ -521,7 +454,7 @@ class App:
 
         top = ttk.PanedWindow(body, orient='horizontal')
         body.add(top, weight=0)
-        cams = ttk.LabelFrame(top, text='Policy input')
+        cams = ttk.LabelFrame(top, text='Cameras')
         top.add(cams, weight=3)
         self.thumbs = {}
         for i, (name, topic) in enumerate(CAMERAS.items()):
@@ -529,48 +462,30 @@ class App:
             image = tk.Label(cams, bg='black', width=THUMB // 8, height=10, relief='sunken', bd=1)
             image.grid(row=1, column=i, padx=4, pady=(0, 4), sticky='n')
             self.thumbs[topic] = image
-        self.episode = EpisodePanel(cams, cams, self.thumbs, THUMB, 'Policy input', BOLD, DIM)
+        self.episode = EpisodePanel(cams, cams, self.thumbs, THUMB, 'Cameras', BOLD, DIM)
         self.episode.frame.grid(row=0, column=len(CAMERAS), rowspan=2, sticky='nsew')
         cams.columnconfigure(len(CAMERAS), weight=1)
         cams.rowconfigure(1, weight=1)
-        side = ttk.Frame(top)
-        top.add(side, weight=1)
-        pipeline = ttk.LabelFrame(side, text='Pipeline')
-        pipeline.pack(fill='x')
-        self.lights = {}
-        for row, key in enumerate(('robot', 'recording', 'policy', 'trainer')):
-            light = tk.Label(pipeline, text='\u25a0', font=BOLD, bg=WINDOW, fg=COLORS['off'])
-            light.grid(row=row, column=0, sticky='w')
-            ttk.Label(pipeline, text=key.replace('trainer', 'training').capitalize(), width=10).grid(
-                row=row, column=1, sticky='w'
-            )
-            label = ttk.Label(pipeline, text='', foreground=DIM)
-            label.grid(row=row, column=2, sticky='w')
-            self.lights[key] = (light, label)
-        gpu = ttk.LabelFrame(side, text='Training GPUs')
-        gpu.pack(fill='both', expand=True, pady=(6, 0))
+
+        gpu = ttk.LabelFrame(top, text='GPUs')
+        top.add(gpu, weight=1)
         self.gpu_canvas = tk.Canvas(
-            gpu, width=300, height=170, bg=PANEL, highlightthickness=1, highlightbackground=LINE
+            gpu, width=280, height=180, bg=PANEL, highlightthickness=1, highlightbackground=LINE
         )
         self.gpu_canvas.pack(fill='both', expand=True)
 
         tables = ttk.PanedWindow(body, orient='horizontal')
         body.add(tables, weight=1)
         self.episodes = self.table(
-            tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (40, 70, 60, 75, 60, 150)
+            tables, 'Episodes', ('#', 'time', 'kind', 'result', 'length', 'training'), (40, 70, 60, 70, 55, 135)
         )
-        self.models = self.table(
-            tables, 'Models', ('#', 'episodes', 'loss', 'trunk step', 'status'), (40, 90, 80, 90, 110)
-        )
+        self.models = self.table(tables, 'Models', ('#', 'episodes', 'loss', 'step'), (40, 80, 80, 80))
+        self.processes = self.table(tables, 'Processes', ('where', 'what', 'state', 'rate'), (75, 145, 120, 85))
         self.episodes.bind('<<TreeviewSelect>>', lambda _: self.pick_episode())
-        self.models.bind('<<TreeviewSelect>>', lambda _: None)
-        self.processes = self.table(
-            tables, 'Processes', ('where', 'what', 'state', 'rate', 'note'), (70, 160, 90, 90, 230)
-        )
 
         plots = ttk.LabelFrame(body, text='Training')
         body.add(plots, weight=1)
-        self.figure = Figure(figsize=(14, 2.6), dpi=90, facecolor=PANEL)
+        self.figure = Figure(figsize=(14, 2.5), dpi=90, facecolor=PANEL)
         self.axes = self.figure.subplots(1, 3)
         self.canvas = FigureCanvasTkAgg(self.figure, plots)
         self.canvas.get_tk_widget().configure(highlightthickness=1, highlightbackground=LINE)
@@ -578,12 +493,11 @@ class App:
 
         self.refresh()
         self.redraw()
-        self.check_recorder()
 
     def table(self, parent, title, columns, widths):
         frame = ttk.LabelFrame(parent, text=title)
         parent.add(frame, weight=1)
-        tree = ttk.Treeview(frame, columns=columns, show='headings', height=9)
+        tree = ttk.Treeview(frame, columns=columns, show='headings', height=8)
         for c, w in zip(columns, widths, strict=True):
             tree.heading(c, text=c[:1].upper() + c[1:], anchor='w')
             tree.column(c, width=w, anchor='w')
@@ -596,7 +510,6 @@ class App:
 
     @staticmethod
     def fill(tree, rows):
-        """Replace TREE's rows, keeping the picked row (same first three columns) picked."""
         picked = {tuple(map(str, tree.item(i, 'values')[:3])) for i in tree.selection()}
         tree.delete(*tree.get_children())
         for i, row in enumerate(rows):
@@ -605,7 +518,6 @@ class App:
                 tree.selection_add(item)
 
     def pick_episode(self):
-        """The picked episode's frames and details in the panel beside the camera thumbnails."""
         if not self.episodes.selection():
             return
         number, recorded, kind, result, length, training = map(
@@ -618,7 +530,7 @@ class App:
             self.sender.name(kind, folder.name)
         )
         if trained:
-            training = f'{training}, at step {trained["at_step"]}, {trained["human"]} human frames'
+            training = f'{training}, step {trained["at_step"]}, {trained["human"]} human'
         self.episode.open(
             (number, recorded, kind),
             folder if result == 'saved' else None,
@@ -626,8 +538,8 @@ class App:
                 'heading': f'Episode {number}',
                 'Recorded': recorded,
                 'Kind': f'{kind}, {result}',
-                'Length': length or 'not kept',
-                'Training': training or 'not trained',
+                'Length': length or 'discarded',
+                'Training': training or 'untrained',
             },
         )
 
@@ -637,77 +549,56 @@ class App:
             self.switch()
         else:
             self.start_session_recorder(self.sender.session)
-            self.command_label.config(text=self._recorder_status_text(self.sender.session), fg=DIM)
-        if not self.recorder.running:
-            self.bags += 1
-            bag = self.run / 'bags' / f'{self.bags:03d}'
-            self.recorder.start(f'exec {SDK}/scripts/record_teleop.sh', env={'BAG_PATH': str(bag)})
-        if self.serving and not self.policy.running and not self.others_serving():
-            self.policy.start(f'exec scripts/run_inference --model {self.serving} --config {self.cfg["serve_config"]}')
+            self._set_status()
 
-    def reset(self):
-        """The trainer starts over (train.py live: untrained weights, no episodes, same normalization), compiled."""
-        from tkinter import messagebox
-
-        if self.robot.recording:
-            messagebox.showinfo('Reset model', 'An episode is recording: stop it (and save or discard) first.')
-            return
-        if not messagebox.askyesno(
-            'Reset model',
-            'Start the model over from untrained weights? Episodes and models '
-            'so far are set aside on the training machine, not deleted.',
-        ):
-            return
-        tr = self.trainer
-        subprocess.Popen(['ssh', '-o', 'BatchMode=yes', tr.host, f'touch {tr.live}/reset'])
-        # The session starts over too: its bags and exports move to before_<time> folders (kept), so the recorder
-        # numbers the next episode 000 (it rescans its folder at every start) and the exporter starts afresh.
-        session = AI / 'recorder' / 'data' / self.session.get()
-        stamp = time.strftime('%Y%m%d_%H%M%S')
-        for folder in (session, session / 'rollouts', self.sender.shards, self.sender.rollout_shards):
-            moved = list(folder.glob('episode_*'))
-            if moved:
-                aside = folder / f'before_{stamp}'
-                aside.mkdir(exist_ok=True)
-                for d in moved:
-                    d.rename(aside / d.name)
-        for folder in (session, session / 'rollouts'):
-            if (folder / 'discarded.log').exists():
-                (folder / f'before_{stamp}').mkdir(exist_ok=True)
-                (folder / 'discarded.log').rename(folder / f'before_{stamp}' / 'discarded.log')
-        self.sender.use(self.session.get())
-        # The window: no plots, no model picked or served.
-        (session / RESET).write_text(f'{time.time():.0f}\n')
-        tr.history.clear()
-        tr.models, tr.status = [], None
+    def stop(self):
         self.stop_policy()
-        self.start_session_recorder(self.sender.session)
+        self._set_status()
+
+    def stop_policy(self):
+        self._session_gen += 1
+        self.robot.engage(False)
+        if self.server_up or self.selector.serving:
+            subprocess.run(
+                [
+                    'bash',
+                    '-c',
+                    'source launch/env.sh; scripts/stop; tmux kill-session -t rai_inference; scripts/server down',
+                ],
+                cwd=AI,
+                env={**os.environ, 'RAI_SERVER_SETTINGS': 'server.live.yaml'},
+                capture_output=True,
+                timeout=60,
+            )
+        self.selector, self.loading, self.swapping, self.note = Selector(), None, None, ''
+        self.server_up = False
+        self.mode = 'hand'
+        self.robot.show_mode('hand')
+        self._mode_shown = 'hand'
+        self.robot.show_model('No model yet')
+        self._screen = 'No model yet'
 
     def stop_session_recorder(self):
-        """Stop the episode recorder and live exporters started by this window."""
         self.session_recorder.stop()
         self.demo_exporter.stop()
         self.rollout_exporter.stop()
 
     def start_session_recorder(self, name: str):
-        """Start the episode recorder (which switches Baxter's head screen to record mode) and live exporters."""
         self.stop_session_recorder()
         if self.others_recording():
             return
         venv_bin = Path(sys.executable).parent
-        record_bin = venv_bin / 'record'
-        adapt_bin = venv_bin / 'adapt'
+        record_bin, adapt_bin = venv_bin / 'record', venv_bin / 'adapt'
         serve_cfg = self.cfg['serve_config']
-        cfg_name = Path(serve_cfg).name
         data_dir = AI / 'recorder' / 'data' / name
         rollout_dir = data_dir / 'rollouts'
         datasets_dir = AI / 'recorder' / 'data' / 'datasets'
-        data_dir.mkdir(parents=True, exist_ok=True)
-        rollout_dir.mkdir(parents=True, exist_ok=True)
-        datasets_dir.mkdir(parents=True, exist_ok=True)
+        for d in (data_dir, rollout_dir, datasets_dir):
+            d.mkdir(parents=True, exist_ok=True)
         self.session_recorder.log = self.run / 'logs' / 'episode_recorder.log'
         self.session_recorder.start(
-            f'exec {shlex.quote(str(record_bin))} record {shlex.quote(cfg_name)} --session {shlex.quote(name)} --no-viz'
+            f'exec {shlex.quote(str(record_bin))} record {shlex.quote(Path(serve_cfg).name)} '
+            f'--session {shlex.quote(name)} --no-viz'
         )
         task = name.replace('_', ' ')
         dataset = f'{name}_measured_lead6_inpainted'
@@ -727,54 +618,61 @@ class App:
             f'--output {shlex.quote(str(datasets_dir / rollouts))} --watch'
         )
 
-    def _recorder_status_text(self, name: str) -> str:
+    def _set_status(self):
+        name = self.sender.session
         if self.session_recorder.running:
-            return f'recording session: {name} (robot screen in record mode)'
-        if self.others_recording():
-            return f'external recorder active for session: {name}'
-        return f'record with:  ros2 launch baxter_bringup robot.launch.py mode:=hand session:={name}'
+            text = f'session: {name} (record mode)'
+        elif self.others_recording():
+            text = f'session: {name} (external recorder)'
+        else:
+            text = f'session: {name}'
+        self.status_label.config(text=text)
 
     def use_session(self):
-        """Send this session's episodes to the trainer, start the episode recorder, and switch the robot screen."""
         name = self.sender.session if self.session.get() == '' else self.session.get().strip().replace(' ', '_')
         self.session.set(name)
         self.sender.use(name)
         save_session(name, self.model_name, self.trainer.run)
         self.picker.config(values=saved_sessions())
-        self.title.config(text=name.replace('_', ' '))
+        self.root.title(f'{name.replace("_", " ")} - Live training')
         self.start_session_recorder(name)
-        self.command_label.config(text=self._recorder_status_text(name), fg=DIM)
+        self._set_status()
 
-    def check_recorder(self):
-        """Say so in red when the newest recording is in another session's folder than this task's."""
-        data = AI / 'recorder' / 'data'
-        newest = max(
-            ((d.stat().st_mtime, d.parent.name) for d in data.glob('*/episode_*/') if d.parent.name != 'datasets'),
-            default=None,
-        )
-        if newest and newest[1] != self.sender.session and time.time() - newest[0] < 3600:
-            self.command_label.config(
-                text=f'recording goes to {newest[1]}, not {self.sender.session}: '
-                f'record with session:={self.sender.session}, or pick {newest[1]} here',
-                fg='#cf222e',
-            )
-        else:
-            self.command_label.config(text=self._recorder_status_text(self.sender.session), fg=DIM)
-        self.root.after(10_000, self.check_recorder)
+    def reset(self):
+        if self.robot.recording:
+            messagebox.showinfo('Reset model', 'Stop the active recording first.')
+            return
+        if not messagebox.askyesno('Reset model', 'Reset model to untrained weights? Previous episodes are archived.'):
+            return
+        tr = self.trainer
+        if tr.live:
+            subprocess.Popen(['ssh', '-o', 'BatchMode=yes', tr.host, f'touch {tr.live}/reset'])
+        session = AI / 'recorder' / 'data' / self.session.get()
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        for folder in (session, session / 'rollouts', self.sender.shards, self.sender.rollout_shards):
+            moved = list(folder.glob('episode_*'))
+            if moved:
+                aside = folder / f'before_{stamp}'
+                aside.mkdir(exist_ok=True)
+                for d in moved:
+                    d.rename(aside / d.name)
+        for folder in (session, session / 'rollouts'):
+            if (folder / 'discarded.log').exists():
+                (folder / f'before_{stamp}').mkdir(exist_ok=True)
+                (folder / 'discarded.log').rename(folder / f'before_{stamp}' / 'discarded.log')
+        self.sender.use(self.session.get())
+        (session / RESET).write_text(f'{time.time():.0f}\n')
+        tr.history.clear()
+        tr.models, tr.status = [], None
+        self.stop_policy()
+        self.start_session_recorder(self.sender.session)
 
     def start_trainer(self):
-        """Start a fresh live trainer on the GPU machine (training/run.py, the config's recipe) and watch it."""
-        from tkinter import messagebox
-
         if self.trainer.status and time.time() - self.trainer.status.get('updated', 0) < 60:
-            if not messagebox.askyesno(
-                'Start training',
-                f'{self.trainer.run} is training now. Stop it and start a new trainer (an untrained model)? '
-                'Its models are kept.',
-            ):
+            if not messagebox.askyesno('Start training', f'Stop {self.trainer.run} and start a fresh trainer?'):
                 return
         run = f'live_{self.sender.session.lower()}_{datetime.now():%Y%m%d_%H%M}'
-        values = {k: v if isinstance(v, str) else json.dumps(v) for k, v in self.cfg['trainer_set'].items()}  # YAML
+        values = {k: v if isinstance(v, str) else json.dumps(v) for k, v in self.cfg['trainer_set'].items()}
         sets = [x for key, value in values.items() for x in ('--set', f'{key}={value}')]
         command = [
             sys.executable,
@@ -790,49 +688,39 @@ class App:
         ]
         log = self.run / 'logs' / f'{run}.log'
         log.parent.mkdir(parents=True, exist_ok=True)
-        # The session's own record of this run: the exact settings it started with.
         runs = AI / 'recorder' / 'data' / self.sender.session / 'trainer_runs'
         runs.mkdir(parents=True, exist_ok=True)
         (runs / f'{run}.yaml').write_text(
             yaml.safe_dump({'command': command[1:], 'started': datetime.now().isoformat(timespec='seconds')})
         )
         self.stop_policy()
-        self.note = f'starting training {run}'
+        self.note = f'starting {run}'
 
-        def start():
-            # One trainer at a time: any live trainer of ours on that machine stops first (two halve each other's
-            # speed). The bracket keeps the pattern from matching this command's own shell.
-            subprocess.run(
-                [
-                    'ssh',
-                    '-o',
-                    'BatchMode=yes',
-                    self.trainer.host,
-                    'pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5',
-                ],
+        def _launch():
+            ssh_run(
+                self.trainer.host,
+                'pkill -TERM -u "$(whoami)" -f "[-]-live_dir"; sleep 5',
                 capture_output=True,
                 timeout=60,
             )
             with open(log, 'wb') as out:
                 done = subprocess.run(command, cwd=AI, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             if done.returncode:
-                self.note = f'training {run} failed to start (logs/{log.name})'
+                self.note = f'trainer failed (logs/{log.name})'
                 return
-            self.note = f'training {run} started'
+            self.note = ''
             self.trainer.use(run)
             save_session(self.sender.session, self.model_name, run)
 
-        threading.Thread(target=start, daemon=True).start()
+        threading.Thread(target=_launch, daemon=True).start()
 
     def open_sessions(self):
-        """Every saved session, newest first: Resume one (it becomes this session, with its model and trainer) or
-        Review it (its episodes in the table, read only; training and the robot carry on as they are)."""
         win = tk.Toplevel(self.root, bg=WINDOW)
         win.title('Open session')
         win.transient(self.root)
         columns = ('task', 'demos', 'rollouts', 'last used', 'training run')
         tree = ttk.Treeview(win, columns=columns, show='headings', height=14)
-        for c, w in zip(columns, (320, 70, 70, 150, 260), strict=True):
+        for c, w in zip(columns, (300, 70, 70, 140, 240), strict=True):
             tree.heading(c, text=c[:1].upper() + c[1:], anchor='w')
             tree.column(c, width=w, anchor='w')
         tree.tag_configure('alt', background='#f4f7fb')
@@ -875,44 +763,36 @@ class App:
         tree.bind('<Double-1>', lambda _: picked(resume))
 
     def review(self, name):
-        """Show session NAME's episodes, read only (None: back to this session's)."""
         self.reviewing = None if name == self.sender.session else name
         if self.reviewing:
-            self.review_label.config(text=f'Reviewing {name.replace("_", " ")}: read only. This session carries on.')
+            self.review_label.config(text=f'Reviewing {name.replace("_", " ")} (read only)')
             self.review_bar.pack(fill='x', before=self.tables)
         else:
             self.review_bar.pack_forget()
 
     def switch(self):
-        """Keep this session and go to the picked one: a saved session comes back with its model; a new name starts
-        a task on this model (continue) or on an untrained one (new model). The trainer keeps the model it leaves."""
-        from tkinter import messagebox
-
         name = self.session.get().strip().replace(' ', '_')
         if not name or name == self.sender.session:
             self.session.set(self.sender.session)
             return
         if self.robot.recording:
-            messagebox.showinfo('Switch session', 'An episode is recording: stop it (and save or discard) first.')
+            messagebox.showinfo('Switch session', 'Stop the active recording first.')
             self.session.set(self.sender.session)
             return
         known = name in saved_sessions()
         model = session_model(name) if known else (name if self.fresh.get() else self.model_name)
-        self.stop_policy()  # never keep serving the previous session's model or task prompt
-        if model != self.model_name:  # the trainer keeps this model and brings back (or starts) the other
+        self.stop_policy()
+        if model != self.model_name:
             tr = self.trainer
             if tr.live:
                 request = json.dumps({'save': self.model_name, 'load': model})
-                subprocess.Popen(
-                    [
-                        'ssh',
-                        '-o',
-                        'BatchMode=yes',
-                        tr.host,
-                        f'cat > {tr.live}/switch.tmp && mv {tr.live}/switch.tmp {tr.live}/switch',
-                    ],
-                    stdin=subprocess.PIPE,
-                ).communicate(request.encode())
+                ssh_run(
+                    tr.host,
+                    f'cat > {tr.live}/switch.tmp && mv {tr.live}/switch.tmp {tr.live}/switch',
+                    input=request.encode(),
+                    capture_output=True,
+                    timeout=30,
+                )
             tr.history.clear()
             tr.models, tr.status = [], None
         self.model_name = model
@@ -925,37 +805,7 @@ class App:
         self.run = Path(self.cfg['root']) / f'{name}_{datetime.now():%Y%m%d_%H%M}'
         self.use_session()
 
-    def stop_policy(self):
-        """Release and tear down any served model so the robot never serves a previous session's model."""
-        self._session_gen += 1
-        self.robot.engage(False)
-        self.policy.stop(30)
-        if self.server_up or self.selector.serving:
-            subprocess.run(
-                [
-                    'bash',
-                    '-c',
-                    'source launch/env.sh; scripts/stop; tmux kill-session -t rai_inference; scripts/server down',
-                ],
-                cwd=AI,
-                env={**os.environ, 'RAI_SERVER_SETTINGS': 'server.live.yaml'},
-                capture_output=True,
-                timeout=60,
-            )
-        self.selector, self.loading, self.swapping, self.note = Selector(), None, None, ''
-        self.server_up = False
-        self.mode = 'hand'
-        self.robot.show_mode('hand')
-        self._mode_shown = 'hand'
-        self.robot.show_model('No model yet')
-        self._screen = 'No model yet'
-
-    def stop(self):
-        self.recorder.stop()
-        self.stop_policy()
-
     def navigate(self):
-        """The left navigator's wheel and buttons pick and serve a live model; the head screen and light show it."""
         r, sel = self.robot, self.selector
         n = max((m['model'] for m in self.trainer.models), default=0)
         while r.events:
@@ -968,44 +818,38 @@ class App:
                     r.engage(False)
             elif event[0] == 'home':
                 self.held_off = True
-                print(f'{time.strftime("%T")} B: policy released until the next rollout', flush=True)
                 r.engage(False)
-            elif event[0] == 'recording':  # the stick started or stopped an episode (the recorder's light)
+            elif event[0] == 'recording':
                 if event[1]:
                     self.held_off = False
-                print(
-                    f'{time.strftime("%T")} recording {event[1]} (mode {self.mode}, serving {sel.serving})', flush=True
-                )
                 if event[1] and self.mode == 'policy' and not n:
-                    self.note = 'no model yet: record a demo first'
+                    self.note = 'no model yet'
                 elif event[1] and self.mode == 'policy' and not sel.serving and not self.loading:
-                    sel.choice = None  # nothing served: load the newest; the check below engages it once loaded
+                    sel.choice = None
                     self.load(sel.ok(n))
             elif self.loading or self.swapping or r.driving:
-                self.note = 'busy loading' if self.loading or self.swapping else 'the policy is driving: stop it first'
+                self.note = 'busy loading' if self.loading or self.swapping else 'stop policy first'
             else:
                 self.load(sel.ok(n) if event[0] == 'ok' else sel.back(n))
-        # The newest model is always served when the wheel follows it: started once, then swapped in between
-        # rollouts (never during one: a rollout runs one model throughout).
+
         if newest_due(sel, n, busy=bool(self.loading or self.swapping), rollout=r.recording or r.driving):
             self.load(sel.ok(n))
-        # The model drives exactly while a rollout records in policy mode with a model loaded. Asked again each
-        # second while the runtime disagrees: a request can be lost (a runtime still starting) or overtaken.
         want = self.mode == 'policy' and r.recording and bool(sel.serving) and not self.loading and not self.held_off
         if want != r.driving and time.time() - self._asked > 1.0 and r.engage_client.service_is_ready():
-            print(f'{time.strftime("%T")} engage {want} (engaged {r.engaged})', flush=True)
             r.engage(want)
             self._asked = time.time()
-        blink = n > (sel.serving or 0) and not self.loading  # a model newer than the one served is ready
+
+        blink = n > (sel.serving or 0) and not self.loading
         on = blink and int(time.time() * 2) % 2 == 0
         if on != self._light:
             r.light(on)
             self._light = on
+
         picked = sel.picked(n)
         if not n:
             text = 'No model yet'
         else:
-            if self.loading:  # a bar from the last load's duration, so the wait is visible on the head screen
+            if self.loading:
                 done = min((time.time() - self.load_started) / self.load_seconds, 0.95)
                 served = f'loading {self.loading} [{"#" * round(10 * done)}{"." * (10 - round(10 * done))}]'
             elif self.swapping:
@@ -1013,13 +857,12 @@ class App:
             else:
                 served = f'serving {sel.serving or "none"}'
             text = f'Model {picked} / {n}  {"latest" if picked == n else "older"}\n{self.note or served}'
+
         shown = self.mode
         if self.mode == 'policy' and self.loading:
             shown = 'policy loading'
         elif self.mode == 'policy' and sel.serving and not r.driving and not r.recording:
             shown = 'policy ready'
-        # The right arm's lights, seen from where the operator stands: off in hand mode; in policy mode a fast blink
-        # while a model loads, steady when ready, a slow blink while a rollout runs (or no model is loaded).
         tick = time.time()
         right = {
             'policy loading': int(tick * 4) % 2 == 0,
@@ -1038,17 +881,14 @@ class App:
             self._screen = text
 
     def served_config(self):
-        """The serve config without the runtime's own stick episodes: the recorder owns the stick and the episodes,
-        and the window engages the policy when one starts in policy mode."""
         cfg = yaml.safe_load((AI / self.cfg['serve_config']).read_text())
         cfg['inference'].pop('episodes', None)
-        cfg['inference']['task'] = self.sender.session.replace('_', ' ')  # the prompt this session's episodes carry
+        cfg['inference']['task'] = self.sender.session.replace('_', ' ')
         path = self.run / 'serve.yaml'
         path.write_text(yaml.safe_dump(cfg, sort_keys=False))
         return path
 
     def load(self, m):
-        """Serve model M (nothing for None) in the background."""
         gen = self._session_gen
         if m and self.server_up:
             self.note, self.swapping = '', m
@@ -1058,7 +898,6 @@ class App:
             threading.Thread(target=self.serve, args=(m, gen), daemon=True).start()
 
     def serve(self, m, gen=None):
-        """Serve live model M on the trainer's machine; this machine's runtime gets a copy of its config files."""
         if gen is None:
             gen = self._session_gen
         tr, tr_live, log = self.trainer, self.trainer.live, self.run / 'logs' / 'serve.log'
@@ -1068,18 +907,11 @@ class App:
         local.mkdir(parents=True, exist_ok=True)
         log.parent.mkdir(parents=True, exist_ok=True)
         try:
-            # A snapshot of hard links, made at once: the trainer replaces model M every --save_freq steps, which
-            # must not pull its files from under a server still loading them.
             snap = f'{tr_live}/served/{m}_{time.strftime("%H%M%S")}'
-            remote = subprocess.run(
-                [
-                    'ssh',
-                    '-o',
-                    'BatchMode=yes',
-                    tr.host,
-                    f'set -e; src=$(ls -d {tr_live}/models/{m}/checkpoints/*/pretrained_model | tail -1); '
-                    f'mkdir -p {snap}; cp -al "$src" {snap}/; echo {snap}/pretrained_model',
-                ],
+            remote = ssh_run(
+                tr.host,
+                f'set -e; src=$(ls -d {tr_live}/models/{m}/checkpoints/*/pretrained_model | tail -1); '
+                f'mkdir -p {snap}; cp -al "$src" {snap}/; echo {snap}/pretrained_model',
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1093,21 +925,14 @@ class App:
                 capture_output=True,
                 timeout=60,
             )
-            # The prompts it learned: its episodes' sessions (SESSION_episode_NNN, the prompt with underscores).
-            # The trainer's own record can name the dataset it took its shapes from instead.
             info = next((x for x in tr.models if x['model'] == m), {})
             tasks = sorted({e.rsplit('_episode_', 1)[0].replace('_', ' ') for e in info.get('episodes', [])})
             if tasks:
                 record = json.dumps({'datasets': ['live'], 'tasks': tasks})
                 (local / 'trained_on.json').write_text(record)
-                subprocess.run(
-                    [
-                        'ssh',
-                        '-o',
-                        'BatchMode=yes',
-                        tr.host,
-                        f'rm -f {remote}/trained_on.json; cat > {remote}/trained_on.json',
-                    ],
+                ssh_run(
+                    tr.host,
+                    f'rm -f {remote}/trained_on.json; cat > {remote}/trained_on.json',
                     input=record.encode(),
                     check=True,
                     capture_output=True,
@@ -1118,7 +943,7 @@ class App:
             name = '/'.join(remote.rstrip('/').split('/')[-2:])
             if self.swapping and self.swap(remote, name):
                 return
-            if self.swapping:  # the running server did not take it: start one for it, as the first time
+            if self.swapping:
                 self.server_up, self.swapping, self.loading, self.load_started = False, None, m, time.time()
             with open(log, 'ab') as out:
                 done = subprocess.run(
@@ -1136,21 +961,19 @@ class App:
                     timeout=300,
                 )
             if done.returncode:
-                raise RuntimeError(f'run_inference exited {done.returncode} (logs/serve.log)')
-            # run_inference returns once the server starts; it plans only when it has loaded the model, and then it
-            # announces the model (served_name: the last two folders) on /policy/model. Ready means that.
+                raise RuntimeError(f'run_inference exited {done.returncode}')
             deadline = time.time() + SERVER_LOAD
             while name not in self.robot.models_announced:
                 if gen != self._session_gen:
                     return
                 if time.time() > deadline:
-                    raise RuntimeError(f'the server did not announce {name} within {SERVER_LOAD:.0f} s')
+                    raise RuntimeError(f'server did not announce {name}')
                 time.sleep(0.5)
             if gen != self._session_gen:
                 return
             self.load_seconds = time.time() - self.load_started
             self.server_up = True
-        except Exception as e:  # shown on the head screen and in the window; the one served before stays
+        except Exception as e:
             if gen == self._session_gen:
                 self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
                 self.selector.serving, self.selector.previous = self.selector.previous, None
@@ -1159,8 +982,6 @@ class App:
                 self.loading = self.swapping = None
 
     def swap(self, remote, name):
-        """Hand checkpoint `remote` (a path on the server's machine) to the running server (inference.swap); True
-        once it announces `name`, False if it does not within SERVER_LOAD s (refused: its log says why)."""
         self.robot.load(remote)
         deadline = time.time() + SERVER_LOAD
         while name not in self.robot.models_announced:
@@ -1171,24 +992,13 @@ class App:
 
     @staticmethod
     def others_recording() -> bool:
-        """An episode recorder this window did not start: two would fight over the buttons and head screen."""
-        out = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
-        return any('record record ' in line and 'bash -c' not in line for line in out.splitlines())
+        return _proc_running('record record ')
 
     @staticmethod
     def others_serving() -> bool:
-        """A policy this window did not start: two would both drive the arms."""
-        out = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
-        return any('inference serve' in line and 'bash -c' not in line for line in out.splitlines())
-
-    def light(self, key, state, text):
-        light, label = self.lights[key]
-        light.config(fg=COLORS[state])
-        label.config(text=text)
+        return _proc_running('inference serve')
 
     def episode_rows(self):
-        """The session's demos and rollouts, newest first: saved ones with how far each got (a rollout's
-        corrected frames once trained), and the discarded."""
         name = self.reviewing or self.sender.session
         session = AI / 'recorder' / 'data' / name
         trained = {} if self.reviewing else {e['name']: e for e in (self.trainer.status or {}).get('episodes', [])}
@@ -1201,11 +1011,11 @@ class App:
             for d in folder.glob('episode_*/'):
                 meta = d / 'metadata.yaml'
                 if not meta.exists():
-                    continue  # still recording
+                    continue
                 sent = self.sender.name(kind, d.name)
                 if sent in trained:
                     e = trained[sent]
-                    state = 'trained' if kind == 'demo' else f'trained ({e["human"]} corrected)'
+                    state = 'trained' if kind == 'demo' else f'trained ({e["human"]})'
                 else:
                     state = (
                         'sent'
@@ -1219,15 +1029,14 @@ class App:
                 rows.append((meta.stat().st_mtime, d.name.removeprefix('episode_'), kind, 'saved', length, state))
             log = folder / 'discarded.log'
             for line in log.read_text().splitlines() if log.exists() else []:
-                t, name = line.split()
-                rows.append((float(t), name.removeprefix('episode_'), kind, 'discarded', '', ''))
+                t, ep = line.split()
+                rows.append((float(t), ep.removeprefix('episode_'), kind, 'discarded', '', ''))
         mark = session / RESET
         since = float(mark.read_text()) if mark.exists() else 0.0
         rows = sorted((r for r in rows if r[0] > since), reverse=True)
         return [(n, datetime.fromtimestamp(t).strftime('%H:%M:%S'), *rest) for t, n, *rest in rows]
 
     def draw_gpus(self):
-        """The trainer machine's GPUs: a bar each for compute and memory, and how many processes share it."""
         c, tr = self.gpu_canvas, self.trainer
         c.delete('all')
         cards, apps = [], []
@@ -1238,101 +1047,56 @@ class App:
             elif len(parts) == 2:
                 apps.append(parts[0])
         if not cards:
-            c.create_text(8, 10, text=f'{tr.name}: no reading yet', anchor='nw', font=FONT, fill=DIM)
+            c.create_text(8, 10, text=f'{tr.name}: no reading', anchor='nw', font=FONT, fill=DIM)
             return
-        width = int(c['width']) - 16
+        width = max(int(c.winfo_width()), int(c['width'])) - 16
         for i, (index, util, used, total, uuid) in enumerate(cards):
-            y = 8 + i * 80
+            y = 8 + i * 76
             util, used, total = float(util.split()[0]), float(used.split()[0]), float(total.split()[0])
             shared = apps.count(uuid)
-            mine = ' (training)' if index == str(self.cfg['trainer_gpu']) else ''
-            c.create_text(
-                8,
-                y,
-                text=f'{tr.name} GPU {index}{mine}: {shared} process{"es" * (shared != 1)}',
-                anchor='nw',
-                font=FONT,
-            )
+            mine = ' *' if index == str(self.cfg['trainer_gpu']) else ''
+            c.create_text(8, y, text=f'{tr.name} GPU {index}{mine} ({shared} proc)', anchor='nw', font=FONT)
             for row, (label, share, text) in enumerate((
-                ('compute', util / 100, f'{util:.0f} %'),
-                ('memory', used / total, f'{used / 1024:.1f} / {total / 1024:.0f} GB'),
+                ('util', util / 100, f'{util:.0f}%'),
+                ('mem', used / total, f'{used / 1024:.1f}/{total / 1024:.0f}G'),
             )):
-                top = y + 22 + row * 24
-                c.create_rectangle(8, top, 8 + width, top + 18, fill='#e6e6e6', outline='#bcbcbc')
-                color = COLORS['bad'] if share > 0.9 else '#06b025'
-                c.create_rectangle(9, top + 1, 9 + (width - 2) * min(share, 1.0), top + 18, fill=color, outline='')
-                c.create_text(12, top + 9, text=f'{label}  {text}', anchor='w', font=FONT)
+                top = y + 20 + row * 22
+                c.create_rectangle(8, top, 8 + width, top + 16, fill='#e6e6e6', outline='#bcbcbc')
+                color = '#cf222e' if share > 0.9 else '#06b025'
+                c.create_rectangle(9, top + 1, 9 + (width - 2) * min(share, 1.0), top + 16, fill=color, outline='')
+                c.create_text(12, top + 8, text=f'{label} {text}', anchor='w', font=FONT)
 
     def refresh(self):
-        r, tr = self.robot, self.trainer
+        r, tr, s = self.robot, self.trainer, self.trainer.status
         self.draw_gpus()
         joints = r.rate(RATES['joint states'])
-        self.light('robot', 'ok' if joints > 50 else 'bad', f'{joints:.0f} Hz')
-        rec_active = self.session_recorder.running or self.recorder.running
-        rec_state = 'busy' if r.recording else 'ok' if rec_active else 'off'
-        rec_text = (
-            'recording episode'
-            if r.recording
-            else f'bag {self.bags:03d}'
-            if self.recorder.running
-            else 'ready (record mode)'
-            if self.session_recorder.running
-            else 'off'
-        )
-        self.light('recording', rec_state, rec_text)
-        others = self.others_serving() and not self.policy.running
-        self.light(
-            'policy',
-            'ok' if self.policy.running else 'busy' if others else 'off',
-            'running' if self.policy.running else 'started elsewhere' if others else 'off',
-        )
-        s = tr.status
-        if tr.error:
-            self.light('trainer', 'bad', f'unreachable ({tr.error})')
-        elif s is None:
-            self.light('trainer', 'busy', f'starting: {tr.starting}' if tr.starting else 'connecting')
-        else:
-            age = time.time() - s['updated']
-            if s['phase'] == 'compiling':
-                self.light('trainer', 'busy', f'compiling the model ({age:.0f} s)')
-            elif age > STALE:
-                self.light('trainer', 'bad', f'stopped: no update for {age:.0f} s')
-            else:
-                state = 'ok' if s['phase'] in ('training', 'waiting') else 'busy'
-                min_eps = s.get('min_episodes', self.cfg.get('trainer_set', {}).get('train.live_min_episodes', 1))
-                if s['phase'] == 'waiting' and len(s['episodes']) < min_eps:
-                    if min_eps <= 1:
-                        self.light('trainer', 'ok', 'ready: waiting for demo 1 (it sets the normalization)')
-                    else:
-                        self.light(
-                            'trainer', 'ok', f'ready: waiting for {min_eps} episodes ({len(s["episodes"])} / {min_eps})'
-                        )
-                else:
-                    self.light('trainer', state, f'{s["phase"]}, step {s["step"]}, {s["owed"]} draws owed')
-
         rows = self.episode_rows()
         saved = sum(row[3] == 'saved' for row in rows)
         self.fill(self.episodes, rows)
-        title = f'Episodes of {self.reviewing.replace("_", " ")}' if self.reviewing else 'Episodes'
-        self.episodes.master.config(text=f'{title}   saved {saved}   discarded {len(rows) - saved}')
+        title = f'Episodes ({self.reviewing.replace("_", " ")})' if self.reviewing else 'Episodes'
+        self.episodes.master.config(text=f'{title}  {saved} saved / {len(rows) - saved} discarded')
         self.fill(
             self.models,
             [
-                (m['model'], len(m['episodes']), f'{m["loss"]:.4f}' if m['loss'] else '', m['trunk_step'], '')
+                (m['model'], len(m['episodes']), f'{m["loss"]:.4f}' if m['loss'] else '', m['trunk_step'])
                 for m in sorted(tr.models, key=lambda m: -m['model'])
             ],
         )
 
+        rec_state = 'recording' if r.recording else 'ready' if self.session_recorder.running else 'off'
+        policy_state = (
+            f'model {self.selector.serving}'
+            if self.server_up and self.selector.serving
+            else 'loading'
+            if self.loading or self.swapping
+            else 'elsewhere'
+            if self.others_serving()
+            else 'off'
+        )
         processes = [
-            ('robot', 'joint states', 'ok' if joints > 50 else 'missing', f'{joints:.0f} Hz', ''),
-            (
-                'robot',
-                'recorder',
-                'recording' if r.recording else 'ready' if rec_active else 'off',
-                '',
-                self.sender.session if self.session_recorder.running else '',
-            ),
-            ('robot', 'policy', 'running' if self.policy.running else 'elsewhere' if others else 'off', '', ''),
+            ('robot', 'joint states', 'ok' if joints > 50 else 'missing', f'{joints:.0f} Hz'),
+            ('robot', 'recorder', rec_state, ''),
+            ('robot', 'policy', policy_state, ''),
         ]
         for name, topic in CAMERAS.items():
             hz = r.rate(topic)
@@ -1341,30 +1105,23 @@ class App:
                 name,
                 'ok' if hz > 15 else 'slow',
                 f'{hz:.0f} Hz',
-                '',
             ))
-        if s is not None:
+        if tr.error:
+            processes.append((tr.name, 'training', 'unreachable', ''))
+        elif s is None:
+            processes.append((tr.name, 'training', tr.starting or 'connecting', ''))
+        else:
+            age = time.time() - s['updated']
+            min_eps = s.get('min_episodes', self.cfg.get('trainer_set', {}).get('train.live_min_episodes', 1))
+            if age > STALE and s['phase'] != 'compiling':
+                tr_state = 'stalled'
+            elif s['phase'] == 'waiting' and len(s['episodes']) < min_eps:
+                tr_state = f'waiting ({len(s["episodes"])}/{min_eps})'
+            else:
+                tr_state = s['phase']
             sps = s.get('steps_per_s')
-            gpus = (g.split(',') for g in tr.gpu.splitlines() if g.count(',') == 4)
-            usage = '  '.join(f'GPU{g[0]} {g[1].strip()} {int(g[2].split()[0]) / 1024:.0f}G' for g in gpus)
-            processes.append((tr.name, 'training', s['phase'], f'{sps:.1f} st/s' if sps else '', usage))
-        se = self.sender
-        ago = f'last {time.time() - se.last:.0f} s ago' if se.last else f'watching {se.shards.name}'
-        processes.append((
-            'robot',
-            f'demo sender to {tr.name}',
-            'error' if se.error else 'ok',
-            f'{len(se.sent)} sent',
-            se.error or ago,
-        ))
-        rates = [
-            (row[1], float(row[3].split()[0]))
-            for row in processes
-            if row[3].endswith('Hz') and row[1] != 'joint states'
-        ]
-        if rates:
-            slow = min(rates, key=lambda x: x[1])
-            processes = [(*row[:4], 'slowest stream' if row[1] == slow[0] else row[4]) for row in processes]
+            processes.append((tr.name, 'training', tr_state, f'{sps:.1f} st/s' if sps else ''))
+        processes.append(('robot', 'sender', 'error' if self.sender.error else 'ok', f'{len(self.sender.sent)} sent'))
         self.fill(self.processes, processes)
 
         for topic, label in self.thumbs.items() if not self.episode.active else ():
@@ -1396,8 +1153,9 @@ class App:
             loss.axvline(e['at_step'], color='#8c959f', lw=0.6, ls='--')
         for m in tr.models:
             loss.plot(m['trunk_step'], m['loss'] or 0, 'o', color='black', ms=4)
-        loss.set_title('training loss (dashed: episode in, dot: model out)', fontsize=9, loc='left')
+        loss.set_title('Loss', fontsize=9, loc='left')
         loss.set_xlabel('step', fontsize=8, color=DIM)
+
         h = [x for x in tr.history if x[4] is not None]
         if h:
             t0 = h[0][0]
@@ -1405,20 +1163,22 @@ class App:
             for x in h:
                 if x[5] == 'decaying':
                     lr.axvline((x[0] - t0) / 60, color='#8c959f', lw=0.6)
-        lr.set_title('learning rate (dips: a decay making a model)', fontsize=9, loc='left')
-        lr.set_xlabel('minutes', fontsize=8, color=DIM)
+        lr.set_title('LR', fontsize=9, loc='left')
+        lr.set_xlabel('min', fontsize=8, color=DIM)
+
         eps = (tr.status or {}).get('episodes', [])
         human.bar(range(1, len(eps) + 1), [e['human'] for e in eps], color='black', width=0.6)
-        human.set_title('human frames per episode trained', fontsize=9, loc='left')
+        human.set_title('Corrections / episode', fontsize=9, loc='left')
         human.set_xlabel('episode', fontsize=8, color=DIM)
+
         self.figure.tight_layout()
         self.canvas.draw_idle()
         self.root.after(3000, self.redraw)
 
     def close(self):
-        self.stop()
+        self.stop_policy()
         self.stop_session_recorder()
-        for name in (*RIGHT_LIGHTS, LIGHT):  # the arm's lights say nothing once the window is gone
+        for name in (*RIGHT_LIGHTS, LIGHT):
             self.robot.light(False, name)
         self.robot.show_mode('hand')
         self.root.destroy()
@@ -1427,7 +1187,7 @@ class App:
 def main() -> None:
     cfg = yaml.safe_load((AI / 'training' / 'live.yaml').read_text())
     app = App(cfg)
-    for sig in (signal.SIGINT, signal.SIGTERM):  # stopped from a shell, it still stops what it started
+    for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: app.root.after(0, app.close))
     app.root.mainloop()
 
