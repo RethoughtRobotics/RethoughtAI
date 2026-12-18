@@ -1,0 +1,69 @@
+{
+  "run": "live_peg_in_hole_shapes_20261218_1046",
+  "recipe": "offline.yaml",
+  "config": {
+    "dataset": null,
+    "revision": null,
+    "init_from": null,
+    "init_revision": null,
+    "extra": {
+      "dataset": null,
+      "revision": null,
+      "weight": null
+    },
+    "hub_owner": null,
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "relative6d",
+      "vision_encoder": "dinov3",
+      "vision_model": "facebook/dinov3-vits16plus-pretrain-lvd1689m",
+      "image_size": 160,
+      "n_obs_steps": 1,
+      "n_action_steps": 20,
+      "compile": true,
+      "augment": "abc",
+      "augment_geometric": [
+        "all"
+      ],
+      "lr": 0.0001,
+      "vision_lr_multiplier": 0.1,
+      "schedule": "wsd",
+      "warmup_steps": 500,
+      "decay_at": [],
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "steps": 30000,
+      "batch_size": 96,
+      "seed": 0,
+      "train_episodes": 1,
+      "val_episodes": [],
+      "save_freq": 500,
+      "val_freq": 2000,
+      "log_freq": 100,
+      "num_workers": 12,
+      "wandb_project": null,
+      "passes": 10,
+      "replay": 0.0,
+      "live_min_episodes": 10,
+      "live_nonstop": true,
+      "live_dir": "$RUN_DIR/live",
+      "no_ckpt_push": true
+    }
+  },
+  "command": "python -m training.train --video_backend torchcodec --output_dir $RUN_DIR/output --wandb_name live_peg_in_hole_shapes_20261218_1046 --ckpt_repo_id local/live_peg_in_hole_shapes_20261218_1046_ckpt --policy_type multi_task_dit --actions relative6d --vision_encoder dinov3 --vision_model facebook/dinov3-vits16plus-pretrain-lvd1689m --image_size 160 --n_obs_steps 1 --n_action_steps 20 --compile --augment abc --augment_geometric all --lr 0.0001 --vision_lr_multiplier 0.1 --schedule wsd --warmup_steps 500 --decay_frac 0.1 --decay_shape linear --steps 30000 --batch_size 96 --seed 0 --train_episodes 1 --save_freq 500 --val_freq 2000 --log_freq 100 --num_workers 12 --passes 10 --replay 0.0 --live_min_episodes 10 --live_nonstop --live_dir $RUN_DIR/live --no_ckpt_push",
+  "code": {
+    "rethought_lerobot": "fa17c12915ebff516b3a03d9b67621cddaff8466",
+    "rethought_ai": "9e5b9494714b8461208f2b9fe5bd3cb296669786",
+    "rethought_ai_pushed": false,
+    "rethought_ai_dirty": false,
+    "environment": "f1b40ed3e656",
+    "recipe_committed": true
+  },
+  "server": "lab",
+  "submitted": "2026-12-18T16:46:07+00:00",
+  "wandb": {
+    "project": null,
+    "name": "live_peg_in_hole_shapes_20261218_1046"
+  },
+  "job": "968710"
+}
