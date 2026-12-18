@@ -1,8 +1,22 @@
 #!/usr/bin/env bash
-# Live correction rounds: record rollouts, serve the model, train a round per saved correction.
+# Live correction rounds: record demos and rollouts, serve the model, train a round per saved correction.
 # Usage: scripts/live_train   (the task is typed in the window)
 set -eo pipefail
 cd "$(dirname "$0")/.."
-source /opt/ros/kilted/setup.bash
-source ../baxter_sdk/install/setup.bash
+if [[ -z "${ROS_DISTRO:-}" ]]; then
+    for d in lyrical kilted jazzy; do
+        if [[ -f "/opt/ros/$d/setup.bash" ]]; then
+            ROS_DISTRO="$d"
+            break
+        fi
+    done
+fi
+if [[ -n "${ROS_DISTRO:-}" && -f "/opt/ros/${ROS_DISTRO}/setup.bash" ]]; then
+    # shellcheck disable=SC1090
+    source "/opt/ros/${ROS_DISTRO}/setup.bash"
+fi
+if [[ -f ../baxter_sdk/install/setup.bash ]]; then
+    # shellcheck disable=SC1091
+    source ../baxter_sdk/install/setup.bash
+fi
 exec .venv/bin/python -m training.live

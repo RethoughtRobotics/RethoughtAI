@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -38,7 +39,7 @@ AI = Path(__file__).resolve().parents[3]  # the rethought_ai checkout
 SDK = AI.parent / 'baxter_sdk'
 EPISODE_TOPIC = '/policy/both/episode'
 CAMERAS = {
-    'third eye (inpainted)': '/cameras/third_eye/color/image_raw_inpainted_lamb/compressed',
+    'third eye (inpainted)': '/cameras/third_eye/color/image_raw_inpainted/compressed',
     'left hand': '/cameras/left_hand_camera/image/processed/compressed',
     'right hand': '/cameras/right_hand_camera/image/processed/compressed',
 }
@@ -433,6 +434,9 @@ class App:
         session = (saved_sessions() or ['New_task'])[0]  # the last task worked on
         self.run = Path(cfg['root']) / f'{session}_{datetime.now():%Y%m%d_%H%M}'
         self.recorder = Owned(self.run / 'logs' / 'recorder.log')
+        self.session_recorder = Owned(self.run / 'logs' / 'episode_recorder.log')
+        self.demo_exporter = Owned(self.run / 'logs' / 'demo_export.log')
+        self.rollout_exporter = Owned(self.run / 'logs' / 'rollout_export.log')
         self.policy = Owned(self.run / 'logs' / 'policy.log')
         self.serving = None  # nothing is served until the trainer makes a model and one is picked
         self.bags = 0
@@ -676,15 +680,67 @@ class App:
         self.robot.show_model('No model yet')
         self._screen = 'No model yet'
 
+    def stop_session_recorder(self):
+        """Stop the episode recorder and live exporters started by this window."""
+        self.session_recorder.stop()
+        self.demo_exporter.stop()
+        self.rollout_exporter.stop()
+
+    def start_session_recorder(self, name: str):
+        """Start the episode recorder (which switches Baxter's head screen to record mode) and live exporters."""
+        self.stop_session_recorder()
+        if self.others_recording():
+            return
+        venv_bin = Path(sys.executable).parent
+        record_bin = venv_bin / 'record'
+        adapt_bin = venv_bin / 'adapt'
+        serve_cfg = self.cfg['serve_config']
+        cfg_name = Path(serve_cfg).name
+        data_dir = AI / 'recorder' / 'data' / name
+        rollout_dir = data_dir / 'rollouts'
+        datasets_dir = AI / 'recorder' / 'data' / 'datasets'
+        data_dir.mkdir(parents=True, exist_ok=True)
+        rollout_dir.mkdir(parents=True, exist_ok=True)
+        datasets_dir.mkdir(parents=True, exist_ok=True)
+        self.session_recorder.log = self.run / 'logs' / 'episode_recorder.log'
+        self.session_recorder.start(
+            f'exec {shlex.quote(str(record_bin))} record {shlex.quote(cfg_name)} --session {shlex.quote(name)} --no-viz'
+        )
+        task = name.replace('_', ' ')
+        dataset = f'{name}_measured_lead6_inpainted'
+        rollouts = f'{name}_rollouts_measured_lead6_inpainted'
+        self.demo_exporter.log = datasets_dir / f'{dataset}.export.log'
+        self.demo_exporter.start(
+            f'exec {shlex.quote(str(adapt_bin))} lerobot {shlex.quote(str(data_dir))} '
+            f'--config {shlex.quote(serve_cfg)} --labels measured --lead 6 --gripper '
+            f'--task {shlex.quote(task)} --repo-id {shlex.quote(f"local/{dataset}")} '
+            f'--output {shlex.quote(str(datasets_dir / dataset))} --watch'
+        )
+        self.rollout_exporter.log = datasets_dir / f'{rollouts}.export.log'
+        self.rollout_exporter.start(
+            f'exec {shlex.quote(str(adapt_bin))} lerobot {shlex.quote(str(rollout_dir))} '
+            f'--config {shlex.quote(serve_cfg)} --labels measured --lead 6 --gripper --intervention '
+            f'--task {shlex.quote(task)} --repo-id {shlex.quote(f"local/{rollouts}")} '
+            f'--output {shlex.quote(str(datasets_dir / rollouts))} --watch'
+        )
+
+    def _recorder_status_text(self, name: str) -> str:
+        if self.session_recorder.running:
+            return f'recording session: {name} (robot screen in record mode)'
+        if self.others_recording():
+            return f'external recorder active for session: {name}'
+        return f'record with:  ros2 launch baxter_bringup robot.launch.py mode:=hand session:={name}'
+
     def use_session(self):
-        """Send this session's episodes to the trainer and say how to record them; its file says which model."""
+        """Send this session's episodes to the trainer, start the episode recorder, and switch the robot screen."""
         name = self.sender.session if self.session.get() == '' else self.session.get().strip().replace(' ', '_')
         self.session.set(name)
         self.sender.use(name)
         save_session(name, self.model_name, self.trainer.run)
         self.picker.config(values=saved_sessions())
         self.title.config(text=name.replace('_', ' '))
-        self.command_label.config(text=f'record with:  scripts/run_teleop.sh --session {name}', fg=DIM)
+        self.start_session_recorder(name)
+        self.command_label.config(text=self._recorder_status_text(name), fg=DIM)
 
     def check_recorder(self):
         """Say so in red when the newest recording is in another session's folder than this task's."""
@@ -696,13 +752,11 @@ class App:
         if newest and newest[1] != self.sender.session and time.time() - newest[0] < 3600:
             self.command_label.config(
                 text=f'recording goes to {newest[1]}, not {self.sender.session}: '
-                f'record with --session {self.sender.session}, or pick {newest[1]} here',
+                f'record with session:={self.sender.session}, or pick {newest[1]} here',
                 fg='#cf222e',
             )
         else:
-            self.command_label.config(
-                text=f'record with:  scripts/run_teleop.sh --session {self.sender.session}', fg=DIM
-            )
+            self.command_label.config(text=self._recorder_status_text(self.sender.session), fg=DIM)
         self.root.after(10_000, self.check_recorder)
 
     def start_trainer(self):
@@ -1087,6 +1141,12 @@ class App:
         return True
 
     @staticmethod
+    def others_recording() -> bool:
+        """An episode recorder this window did not start: two would fight over the buttons and head screen."""
+        out = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
+        return any('record record ' in line and 'bash -c' not in line for line in out.splitlines())
+
+    @staticmethod
     def others_serving() -> bool:
         """A policy this window did not start: two would both drive the arms."""
         out = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True).stdout
@@ -1179,11 +1239,18 @@ class App:
         self.draw_gpus()
         joints = r.rate(RATES['joint states'])
         self.light('robot', 'ok' if joints > 50 else 'bad', f'{joints:.0f} Hz')
-        self.light(
-            'recording',
-            'ok' if self.recorder.running else 'off',
-            f'bag {self.bags:03d}' if self.recorder.running else 'off',
+        rec_active = self.session_recorder.running or self.recorder.running
+        rec_state = 'busy' if r.recording else 'ok' if rec_active else 'off'
+        rec_text = (
+            'recording episode'
+            if r.recording
+            else f'bag {self.bags:03d}'
+            if self.recorder.running
+            else 'ready (record mode)'
+            if self.session_recorder.running
+            else 'off'
         )
+        self.light('recording', rec_state, rec_text)
         others = self.others_serving() and not self.policy.running
         self.light(
             'policy',
@@ -1223,13 +1290,19 @@ class App:
 
         processes = [
             ('robot', 'joint states', 'ok' if joints > 50 else 'missing', f'{joints:.0f} Hz', ''),
-            ('robot', 'recorder', 'running' if self.recorder.running else 'off', '', ''),
+            (
+                'robot',
+                'recorder',
+                'recording' if r.recording else 'ready' if rec_active else 'off',
+                '',
+                self.sender.session if self.session_recorder.running else '',
+            ),
             ('robot', 'policy', 'running' if self.policy.running else 'elsewhere' if others else 'off', '', ''),
         ]
         for name, topic in CAMERAS.items():
             hz = r.rate(topic)
             processes.append((
-                'sheep' if 'inpainted' in topic else 'robot',
+                'inpaint' if 'inpainted' in topic else 'robot',
                 name,
                 'ok' if hz > 15 else 'slow',
                 f'{hz:.0f} Hz',
@@ -1309,6 +1382,7 @@ class App:
 
     def close(self):
         self.stop()
+        self.stop_session_recorder()
         for name in (*RIGHT_LIGHTS, LIGHT):  # the arm's lights say nothing once the window is gone
             self.robot.light(False, name)
         self.robot.show_mode('hand')
