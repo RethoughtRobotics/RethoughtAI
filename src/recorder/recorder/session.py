@@ -95,13 +95,25 @@ class EpisodeBag:
         self._terminate()
 
     def discard(self):
-        """Stop recording (if still running) and delete the bag directory."""
+        """Stop recording (if still running) and delete the bag directory asynchronously."""
         self._terminate()
-        self._provenance.join(timeout=40)  # not while it still writes into the folder
-        if self._dir.exists():
-            shutil.rmtree(self._dir)
-        with open(self._dir.parent / 'discarded.log', 'a') as log:  # the session's count of discards
+        with open(self._dir.parent / 'discarded.log', 'a') as log:
             log.write(f'{time.time():.0f} {self._dir.name}\n')
+        target = self._dir
+        trash = self._dir.with_name(f'.discarding_{self._dir.name}_{time.monotonic_ns()}')
+        if target.exists():
+            try:
+                target.rename(trash)
+                target = trash
+            except OSError:
+                pass
+
+        def _cleanup(prov=self._provenance, path=target):
+            prov.join(timeout=40)
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+
+        threading.Thread(target=_cleanup, daemon=True).start()
 
     def frames(self, image_topic: str | None) -> int | None:
         """Messages recorded on image_topic, from the stopped bag's metadata; None if unknown."""
@@ -174,11 +186,11 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             into = folder()
             into.mkdir(exist_ok=True)
             episode = _next_episode(into)  # rescan: episodes may have been removed or renumbered
-            bag = EpisodeBag(into / f'episode_{episode:03d}', topics, custom_data)
-            started = time.monotonic()
             if screen:
                 screen.episode = episode
                 screen.recording()
+            bag = EpisodeBag(into / f'episode_{episode:03d}', topics, custom_data)
+            started = time.monotonic()
             _set_title(episode, 'recording')
             click.echo(f'[episode {episode:03d}] Recording. Press record again to stop.')
 
@@ -188,6 +200,8 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             success_evt.clear()
             discard_evt.clear()
             length = time.monotonic() - started
+            if screen:
+                screen.decide(length)
             if tail is not None:  # frames captured before stop that a delayed stream has not published yet
                 for topic in tail.wait_past(stopped_ns):
                     click.secho(
@@ -203,7 +217,7 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
             click.echo(f'[episode {episode:03d}] Stopped: save or discard.')
 
             while not success_evt.is_set() and not discard_evt.is_set():
-                time.sleep(0.05)
+                time.sleep(0.02)
 
             done = episode
             if success_evt.is_set():
@@ -220,7 +234,7 @@ def run_session(session_dir: Path, config: dict, topics: list[str], viz: bool) -
                 bag.discard()
                 bag = None
                 click.echo(f'[episode {done:03d}] Discarded.\n')
-            time.sleep(1.0)  # long enough to see the choice on the screen
+            time.sleep(0.35)  # brief confirmation before returning to idle
             # Only a record press after the decision starts the next episode: drop one made while
             # deciding (or a button bounce), which would otherwise start recording at once.
             trigger.idle()

@@ -58,8 +58,8 @@ class RecorderTriggerNode:
     LOCKOUT s of the last one that counted.
     """
 
-    RELEASED = 0.2  # s
-    LOCKOUT = 0.5  # s
+    RELEASED = 0.08  # s
+    LOCKOUT = 0.15  # s
 
     def __init__(self, trig, start_evt, stop_evt, success_evt, discard_evt):
         try:

@@ -163,8 +163,8 @@ class SessionScreen(BaxterScreen):
         self._strip = None
 
     STRIP = (285, 470)  # the cameras' rows on the review screen
-    PLAY = 12  # frames shown per second, each a sampled REVIEW_STEP s apart: the episode at 4x
-    REVIEW_STEP = 1 / 3
+    PLAY = 2  # fps: 1024x600 RGB is 1.8 MB/frame; higher rates saturate Baxter's xdisplay bridge
+    REVIEW_STEP = 1.0
 
     def _loop(self, bag, review):
         import rosbag2_py
@@ -219,19 +219,28 @@ class SessionScreen(BaxterScreen):
             time.sleep(1 / self.PLAY)
 
     def saving(self):
+        self._end_review()
         self._draw(('DISCARD', 'SAVE'), selected='SAVE', info=self._info)
 
     def discarding(self):
+        self._end_review()
         self._draw(('DISCARD', 'SAVE'), selected='DISCARD', info=self._info)
+
+    _fonts: dict = {}
 
     def _draw(self, buttons, selected=None, info=()):
         from PIL import Image, ImageDraw, ImageFont
 
         def font(bold, size):
-            try:
-                return ImageFont.truetype(str(FONTS / f'LiberationSans-{"Bold" if bold else "Regular"}.ttf'), size)
-            except OSError:
-                return ImageFont.load_default(size)
+            key = (bold, size)
+            if key not in self._fonts:
+                try:
+                    self._fonts[key] = ImageFont.truetype(
+                        str(FONTS / f'LiberationSans-{"Bold" if bold else "Regular"}.ttf'), size
+                    )
+                except OSError:
+                    self._fonts[key] = ImageFont.load_default(size)
+            return self._fonts[key]
 
         self._last = (buttons, selected, info)
         img = Image.new('RGB', self.SIZE, 'white')
