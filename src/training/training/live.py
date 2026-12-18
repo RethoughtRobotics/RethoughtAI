@@ -574,7 +574,7 @@ class App:
         self.canvas.get_tk_widget().pack(fill='both', expand=True)
         tip(
             self.canvas.get_tk_widget(),
-            'Loss (dashed: episode ingested, dot: model saved), LR, and human correction frames per episode.',
+            'Loss (dashed: episode ingested, dot: model saved), LR, and human intervention % per rollout.',
         )
 
         self.refresh()
@@ -1326,10 +1326,13 @@ class App:
                     lr.axvline((x[0] - t0) / 60, color='#8c959f', lw=0.6)
         lr.set_title('LR', fontsize=9, loc='left')
         lr.set_xlabel('min', fontsize=8, color=DIM)
-        eps = (tr.status or {}).get('episodes', [])
-        human.bar(range(1, len(eps) + 1), [e['human'] for e in eps], color='black', width=0.6)
-        human.set_title('Corrections / episode', fontsize=9, loc='left')
-        human.set_xlabel('episode', fontsize=8, color=DIM)
+        rollouts = [e for e in (tr.status or {}).get('episodes', []) if '_rollout_' in e['name']]
+        if rollouts:
+            pct = [100.0 * e['human'] / max(e['frames'], 1) for e in rollouts]
+            human.bar(range(1, len(rollouts) + 1), pct, color='black', width=0.6)
+        human.set_ylim(0, 100)
+        human.set_title('Intervention % / rollout', fontsize=9, loc='left')
+        human.set_xlabel('rollout', fontsize=8, color=DIM)
         self.figure.tight_layout()
         self.canvas.draw_idle()
         self.root.after(3000, self.redraw)
