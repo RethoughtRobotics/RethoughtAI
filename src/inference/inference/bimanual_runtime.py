@@ -126,9 +126,8 @@ class BimanualRuntime:
             if offset.shape != (3,) or not np.isfinite(offset).all():
                 raise ValueError(f'{name} offset must be three finite numbers (m)')
             self.offsets[name] = offset
-        # An arm's `height_corrector` (.npz: brush z grid `z` and per-step z offsets `offsets`, m) adds a z offset
-        # per plan step, looked up at the arm's height when the plan arrives. Learned from corrections, it undoes
-        # the policy's plans lifting the brush off the table (reports/2026-12-08-height-corrector).
+        # An arm's `height_corrector` (.npz: z grid `z` and per-step z offsets `offsets`, m) adds a z offset
+        # per plan step, looked up at the arm's height when the plan arrives, compensating for vertical drift.
         self.height_correctors = {}
         for name in self.cuffs:
             path = cfg['arms'][name].get('height_corrector')

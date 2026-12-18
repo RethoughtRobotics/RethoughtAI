@@ -8,9 +8,8 @@
   noised to that step's level.
 
 RTC steers a flow policy with a gradient; the MultiTask DiT is a DDPM, for which replacement needs no
-gradient and no retraining. A new chunk generated from its own observation disagreed with the chunk it
-replaced by 18 to 53 mm and 5 to 16 deg over their overlap (SweepTrash on the robot); here the part
-already decided is kept and the policy fills in what follows.
+gradient and no retraining. A fresh chunk generated from its own observation can disagree with the chunk
+it replaces over their overlap; keeping the already-decided steps lets the policy fill in what follows.
 """
 
 import numpy as np

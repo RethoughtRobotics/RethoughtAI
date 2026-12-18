@@ -156,7 +156,7 @@ def build_policy_config(policy_type: str, chunk_size: int):
             num_layers=4,
             hidden_dim=512,
             num_heads=8,
-            # Cameras must share one size (they are stacked); BlueCupToContainer is 224x224.
+            # Cameras must share one size when stacked.
             # Resize to 240 then random-crop 224 (center crop at inference) for mild augmentation.
             image_resize_shape=(240, 240),
             image_crop_shape=(224, 224),
@@ -1650,7 +1650,7 @@ def live_rounds(
 def parse_args():
     p = argparse.ArgumentParser(description='Train ACT or SmolVLA on CupToContainer')
     p.add_argument('--policy_type', choices=['smolvla', 'multi_task_dit'], required=True)
-    p.add_argument('--dataset_repo_id', required=True, help='e.g. andnetdeboer/BlueCupToContainer')
+    p.add_argument('--dataset_repo_id', required=True, help='e.g. <user>/<dataset>')
     p.add_argument(
         '--dataset_dir', default=None, help='Local dataset root; defaults to the HF cache (downloads if missing)'
     )

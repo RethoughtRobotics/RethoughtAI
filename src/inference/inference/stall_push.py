@@ -3,8 +3,7 @@
 Intent-guided adaptive stiffening (arXiv 2610.18386) adds authority along the direction a policy pushes whenever
 the arm stalls. Baxter's arm is position-controlled, so authority here is a target offset (force is servo
 stiffness times offset), and intent is a position gap: the plan's mean height over its next `horizon` seconds
-minus the arm's height. The sweep's plans start below a hovering brush but rise within the plan, so the paper's
-velocity intent would read "up" (reports/2026-12-08-intent-stiffening).
+minus the arm's height, since plans may dip before rising within a chunk where velocity intent would point up.
 
 Modes follow the paper: stalled (the arm closes under `rho_on` of the gap rate for `t_on`) ramps the push at
 `cap / ramp` per second; moving again (over `rho_off`) holds it; no intent below `gap_min` for `t_off` releases

@@ -59,15 +59,15 @@ inference:
     session: Policy rollout
   policies:
     smolvla_bimanual:
-      # SweepTrash SmolVLA: plans of 50 from one observation. Absolute poses: no RTC.
+      # One-shot chunk execution from one observation (no inpainting).
       every: 16
       merge: {type: latest}
       overrides: {num_steps: 10}
     multi_task_dit_bimanual:
-      # SweepTrash DiTs: a plan every 20 steps, played as sent, each continuing the one playing (inpaint):
-      # a stroke runs most of its length before the next plan takes over. Replanned more often, only each
-      # plan's slow start runs; played to the end, its fast tail flings the cubes. A _lead<N>ms dataset
-      # already leads its labels, so no run-time lead is added.
+      # Replan every 20 steps with inpainting so each chunk continues the one playing:
+      # a stroke runs most of its length before the next plan takes over without re-accelerating
+      # prematurely or overshooting at the tail. A _lead<N>ms dataset already leads its labels, so no
+      # run-time lead is added.
       every: 20
       merge: {type: latest}
       overrides: {num_inference_steps: 10, n_action_steps: 31}  # 31: its plan starts at the older of its 2 observations

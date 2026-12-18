@@ -13,8 +13,7 @@ computed (the last inference time, plus a step) are frozen to the last chunk and
 overlap is pulled toward it, so a new chunk does not disagree with the one being played. After a squeeze (a
 steered one, which the run plays on) the last chunk is first moved, each arm's positions by one offset, to start
 where the arm is: the hand moved the arm off it, and continuing it unmoved plans a swing back to where the arm no
-longer is, while a fresh chunk from every observation snapped the target 2 to 21 cm at each plan while the hand
-steered (MoveCrate live, episode 5).
+longer is, while a fresh chunk from every observation would snap the target back while the hand steers.
 """
 
 import os
