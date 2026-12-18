@@ -776,6 +776,7 @@ def train(args):
         pin_memory=device.type == 'cuda',
         drop_last=True,
         collate_fn=collate_fn,
+        worker_init_fn=_reset_video_decoder_cache if args.num_workers > 0 else None,
         prefetch_factor=2 if args.num_workers > 0 else None,
         persistent_workers=args.num_workers > 0,
     )
@@ -803,6 +804,7 @@ def train(args):
             pin_memory=device.type == 'cuda',
             drop_last=False,
             collate_fn=collate_fn,
+            worker_init_fn=_reset_video_decoder_cache if val_workers > 0 else None,
             persistent_workers=val_workers > 0,
         )
     corr_val_dataloader = None
@@ -817,6 +819,7 @@ def train(args):
             pin_memory=device.type == 'cuda',
             drop_last=False,
             collate_fn=collate_fn,
+            worker_init_fn=_reset_video_decoder_cache if args.num_workers > 0 else None,
         )
 
     # Fixed samples of the training frames, one per data source, scored like validation (no gradient, the
@@ -836,6 +839,7 @@ def train(args):
                 num_workers=min(2, args.num_workers),
                 drop_last=False,
                 collate_fn=collate_fn,
+                worker_init_fn=_reset_video_decoder_cache if args.num_workers > 0 else None,
             )
         logger.info(f'Probe frames per source: { ({k: len(v.dataset) for k, v in probe_loaders.items()}) }')
 
