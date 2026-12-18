@@ -45,8 +45,15 @@ def server(on: str | None = None) -> dict:
 
 
 def lerobot_commit() -> str:
-    """The rethought_lerobot commit this repo's pyproject.toml pins: the one code version, served and trained."""
-    return tomllib.loads((ROOT / 'pyproject.toml').read_text())['tool']['uv']['sources']['lerobot']['rev']
+    """Resolved rethought_lerobot commit from pyproject.toml rev or uv.lock."""
+    src = tomllib.loads((ROOT / 'pyproject.toml').read_text())['tool']['uv']['sources']['lerobot']
+    if 'rev' in src:
+        return src['rev']
+    lock = tomllib.loads((ROOT / 'uv.lock').read_text())
+    for pkg in lock.get('package', ()):
+        if pkg.get('name') == 'lerobot' and 'git' in (pkg.get('source') or {}):
+            return pkg['source']['git'].rsplit('#', 1)[-1]
+    return src.get('branch', 'main')
 
 
 def environment(srv: dict, strict: bool = False) -> str:
