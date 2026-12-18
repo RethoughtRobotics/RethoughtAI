@@ -56,7 +56,7 @@ datasets/
 __pycache__/
 
 # Downloaded checkpoints (models/<repo>/<step>/)
-models/
+models
 
 # Private HPC checkout (cluster job scripts, paths, allocations). Never commit it here.
 hpc/
