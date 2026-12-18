@@ -631,6 +631,12 @@ class App:
         )
 
     def start(self):
+        name = self.session.get().strip().replace(' ', '_')
+        if name and name != self.sender.session:
+            self.switch()
+        else:
+            self.start_session_recorder(self.sender.session)
+            self.command_label.config(text=self._recorder_status_text(self.sender.session), fg=DIM)
         if not self.recorder.running:
             self.bags += 1
             bag = self.run / 'bags' / f'{self.bags:03d}'
@@ -679,6 +685,7 @@ class App:
         self._mode_shown = 'hand'
         self.robot.show_model('No model yet')
         self._screen = 'No model yet'
+        self.start_session_recorder(self.sender.session)
 
     def stop_session_recorder(self):
         """Stop the episode recorder and live exporters started by this window."""
@@ -896,17 +903,18 @@ class App:
         model = session_model(name) if known else (name if self.fresh.get() else self.model_name)
         if model != self.model_name:  # the trainer keeps this model and brings back (or starts) the other
             tr = self.trainer
-            request = json.dumps({'save': self.model_name, 'load': model})
-            subprocess.Popen(
-                [
-                    'ssh',
-                    '-o',
-                    'BatchMode=yes',
-                    tr.host,
-                    f'cat > {tr.live}/switch.tmp && mv {tr.live}/switch.tmp {tr.live}/switch',
-                ],
-                stdin=subprocess.PIPE,
-            ).communicate(request.encode())
+            if tr.live:
+                request = json.dumps({'save': self.model_name, 'load': model})
+                subprocess.Popen(
+                    [
+                        'ssh',
+                        '-o',
+                        'BatchMode=yes',
+                        tr.host,
+                        f'cat > {tr.live}/switch.tmp && mv {tr.live}/switch.tmp {tr.live}/switch',
+                    ],
+                    stdin=subprocess.PIPE,
+                ).communicate(request.encode())
             tr.history.clear()
             tr.models, tr.status = [], None
             self.robot.engage(False)  # a model of the other session no longer drives
