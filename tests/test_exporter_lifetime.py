@@ -34,7 +34,7 @@ def test_an_exporter_joins_and_ends_when_its_shell_is_killed(tmp_path):
         time.sleep(0.05)
     os.kill(shell.pid, signal.SIGKILL)  # the pane closed: no Ctrl+C, no trap
     shell.wait()
-    while not flag.exists():
+    while not flag.exists() or not flag.read_text():
         assert time.time() < deadline, 'the exporter outlived its shell'
         time.sleep(0.05)
     assert flag.read_text() == 'joined'

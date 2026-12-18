@@ -40,7 +40,7 @@ packages = [
 # RethoughtRobotics/lerobot: the fork the policies are trained with (MultiTaskDiT vision encoders other than
 # CLIP, VITA). This pin is the one source of truth for the lerobot code: serving loads it, and training/run.py
 # trains with the same commit's training task, in the environment this lock builds (the train group).
-lerobot = { git = "https://github.com/RethoughtRobotics/lerobot.git", rev = "8acdcd632043e794bb729bd7cc627962e00c793b" }
+lerobot = { git = "https://github.com/RethoughtRobotics/lerobot.git", rev = "fa17c12915ebff516b3a03d9b67621cddaff8466" }
 torch = { index = "pytorch-cu128" }
 torchvision = { index = "pytorch-cu128" }
 

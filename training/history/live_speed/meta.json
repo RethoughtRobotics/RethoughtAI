@@ -1,0 +1,59 @@
+{
+  "run": "live_speed",
+  "recipe": "round.yaml",
+  "config": {
+    "init_from": "andnetdeboer/multitaskdit_MoveCrate_rule_r4corr9_replay90_p10_s0",
+    "init_revision": "07d7a254fac308e46f0b147048f64aac29fa5dad",
+    "dataset": "andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted",
+    "revision": "aa92905e1bd650d96ae8f48dd4951140e52eeddb",
+    "extra": {
+      "dataset": "andnetdeboer/MoveCrateCorrections_r1r2r3r4_measured_lead6_inpainted",
+      "revision": "7e2638b1eabd9fb80f8acbb4bea35a3177afe02e"
+    },
+    "hub_owner": "andnetdeboer",
+    "train": {
+      "policy_type": "multi_task_dit",
+      "actions": "raw",
+      "replay": 0.9,
+      "passes": 10,
+      "corrections_interventions_only": true,
+      "corrections_share_episodes": null,
+      "augment": "abc",
+      "augment_geometric": [
+        "observation.images.third_eye",
+        "observation.images.left",
+        "observation.images.right"
+      ],
+      "warmup_steps": 250,
+      "lr": 0.0003,
+      "vision_lr_multiplier": 0.1,
+      "schedule": "wsd",
+      "decay_frac": 0.1,
+      "decay_shape": "linear",
+      "batch_size": 96,
+      "seed": 0,
+      "save_freq": 100000,
+      "val_freq": 500,
+      "log_freq": 100,
+      "num_workers": 10,
+      "compile": true,
+      "wandb_project": null,
+      "live_dir": "$RUN_DIR/live",
+      "no_ckpt_push": true
+    }
+  },
+  "command": "python -m training.train --dataset_repo_id andnetdeboer/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted --dataset_dir $LOCAL/Move_The_Pepsi_Box_gripper_measured_lead6_inpainted@aa92905e1bd650d96ae8f48dd4951140e52eeddb --video_backend torchcodec --output_dir $RUN_DIR/output --wandb_name live_speed --ckpt_repo_id andnetdeboer/live_speed_ckpt --init_from $DATA/multitaskdit_MoveCrate_rule_r4corr9_replay90_p10_s0@07d7a254fac308e46f0b147048f64aac29fa5dad --corrections_repo_id andnetdeboer/MoveCrateCorrections_r1r2r3r4_measured_lead6_inpainted --corrections_dir $LOCAL/MoveCrateCorrections_r1r2r3r4_measured_lead6_inpainted@7e2638b1eabd9fb80f8acbb4bea35a3177afe02e --policy_type multi_task_dit --actions raw --replay 0.9 --passes 10 --corrections_interventions_only --augment abc --augment_geometric observation.images.third_eye observation.images.left observation.images.right --warmup_steps 250 --lr 0.0003 --vision_lr_multiplier 0.1 --schedule wsd --decay_frac 0.1 --decay_shape linear --batch_size 96 --seed 0 --save_freq 100000 --val_freq 500 --log_freq 100 --num_workers 10 --compile --live_dir $RUN_DIR/live --no_ckpt_push",
+  "code": {
+    "rethought_lerobot": "8acdcd632043e794bb729bd7cc627962e00c793b",
+    "rethought_ai": "166bb6d643c38d2345608811b181d5f5d42daf96",
+    "environment": "565f99bfee3b",
+    "recipe_committed": true
+  },
+  "server": "sheep",
+  "submitted": "2026-12-16T03:11:19+00:00",
+  "wandb": {
+    "project": null,
+    "name": "live_speed"
+  },
+  "job": "3316285"
+}
