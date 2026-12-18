@@ -448,6 +448,7 @@ class App:
         # A server this window started is up: a new model goes to it as a swap (inference.swap), which nobody
         # waits for; `swapping` is the model on its way while the one before keeps serving.
         self.server_up, self.swapping = False, None
+        self._session_gen = 0  # bumped on session/model reset so stale background serve() threads abort
         self.mode = 'hand'  # 'policy': starting an episode engages the served model (the left navigator's Show)
         self._asked = 0.0  # when the window last asked the runtime to engage or release
         self.held_off = False  # B was pressed: no engaging until the next rollout starts
@@ -679,12 +680,7 @@ class App:
         (session / RESET).write_text(f'{time.time():.0f}\n')
         tr.history.clear()
         tr.models, tr.status = [], None
-        self.robot.engage(False)
-        self.selector, self.note, self.mode = Selector(), '', 'hand'
-        self.robot.show_mode('hand')  # the head screen too: hand mode, no model
-        self._mode_shown = 'hand'
-        self.robot.show_model('No model yet')
-        self._screen = 'No model yet'
+        self.stop_policy()
         self.start_session_recorder(self.sender.session)
 
     def stop_session_recorder(self):
@@ -800,6 +796,7 @@ class App:
         (runs / f'{run}.yaml').write_text(
             yaml.safe_dump({'command': command[1:], 'started': datetime.now().isoformat(timespec='seconds')})
         )
+        self.stop_policy()
         self.note = f'starting training {run}'
 
         def start():
@@ -901,6 +898,7 @@ class App:
             return
         known = name in saved_sessions()
         model = session_model(name) if known else (name if self.fresh.get() else self.model_name)
+        self.stop_policy()  # never keep serving the previous session's model or task prompt
         if model != self.model_name:  # the trainer keeps this model and brings back (or starts) the other
             tr = self.trainer
             if tr.live:
@@ -917,23 +915,22 @@ class App:
                 ).communicate(request.encode())
             tr.history.clear()
             tr.models, tr.status = [], None
-            self.robot.engage(False)  # a model of the other session no longer drives
-            self.selector, self.note, self.mode = Selector(), '', 'hand'
-            self.robot.show_mode('hand')
-            self._mode_shown = 'hand'
-            self.robot.show_model('No model yet')
-            self._screen = 'No model yet'
         self.model_name = model
-        run = read_session(name).get('trainer_run') if known else None
-        if run and run != self.trainer.run:  # the session's own trainer
-            self.trainer.use(run)
+        if known:
+            run = read_session(name).get('trainer_run')
+            if run != self.trainer.run:
+                self.trainer.use(run)
+        elif self.fresh.get():
+            self.trainer.use(None)
         self.run = Path(self.cfg['root']) / f'{name}_{datetime.now():%Y%m%d_%H%M}'
         self.use_session()
 
-    def stop(self):
-        self.recorder.stop()
+    def stop_policy(self):
+        """Release and tear down any served model so the robot never serves a previous session's model."""
+        self._session_gen += 1
+        self.robot.engage(False)
         self.policy.stop(30)
-        if self.selector.serving:  # hold the arms, then stop the runtime and the server this window started
+        if self.server_up or self.selector.serving:
             subprocess.run(
                 [
                     'bash',
@@ -945,8 +942,17 @@ class App:
                 capture_output=True,
                 timeout=60,
             )
-            self.selector.serving = None
+        self.selector, self.loading, self.swapping, self.note = Selector(), None, None, ''
         self.server_up = False
+        self.mode = 'hand'
+        self.robot.show_mode('hand')
+        self._mode_shown = 'hand'
+        self.robot.show_model('No model yet')
+        self._screen = 'No model yet'
+
+    def stop(self):
+        self.recorder.stop()
+        self.stop_policy()
 
     def navigate(self):
         """The left navigator's wheel and buttons pick and serve a live model; the head screen and light show it."""
@@ -1043,30 +1049,35 @@ class App:
 
     def load(self, m):
         """Serve model M (nothing for None) in the background."""
+        gen = self._session_gen
         if m and self.server_up:
             self.note, self.swapping = '', m
-            threading.Thread(target=self.serve, args=(m,), daemon=True).start()
+            threading.Thread(target=self.serve, args=(m, gen), daemon=True).start()
         elif m:
             self.note, self.loading, self.load_started = '', m, time.time()
-            threading.Thread(target=self.serve, args=(m,), daemon=True).start()
+            threading.Thread(target=self.serve, args=(m, gen), daemon=True).start()
 
-    def serve(self, m):
+    def serve(self, m, gen=None):
         """Serve live model M on the trainer's machine; this machine's runtime gets a copy of its config files."""
-        tr, log = self.trainer, self.run / 'logs' / 'serve.log'
+        if gen is None:
+            gen = self._session_gen
+        tr, tr_live, log = self.trainer, self.trainer.live, self.run / 'logs' / 'serve.log'
+        if not tr_live or gen != self._session_gen:
+            return
         local = self.run / 'models' / str(m)
         local.mkdir(parents=True, exist_ok=True)
         log.parent.mkdir(parents=True, exist_ok=True)
         try:
             # A snapshot of hard links, made at once: the trainer replaces model M every --save_freq steps, which
             # must not pull its files from under a server still loading them.
-            snap = f'{tr.live}/served/{m}_{time.strftime("%H%M%S")}'
+            snap = f'{tr_live}/served/{m}_{time.strftime("%H%M%S")}'
             remote = subprocess.run(
                 [
                     'ssh',
                     '-o',
                     'BatchMode=yes',
                     tr.host,
-                    f'set -e; src=$(ls -d {tr.live}/models/{m}/checkpoints/*/pretrained_model | tail -1); '
+                    f'set -e; src=$(ls -d {tr_live}/models/{m}/checkpoints/*/pretrained_model | tail -1); '
                     f'mkdir -p {snap}; cp -al "$src" {snap}/; echo {snap}/pretrained_model',
                 ],
                 capture_output=True,
@@ -1074,6 +1085,8 @@ class App:
                 check=True,
                 timeout=30,
             ).stdout.split()[-1]
+            if gen != self._session_gen:
+                return
             subprocess.run(
                 ['rsync', '-a', '--exclude', 'model.safetensors', f'{tr.host}:{remote}/', f'{local}/'],
                 check=True,
@@ -1100,6 +1113,8 @@ class App:
                     capture_output=True,
                     timeout=30,
                 )
+            if gen != self._session_gen:
+                return
             name = '/'.join(remote.rstrip('/').split('/')[-2:])
             if self.swapping and self.swap(remote, name):
                 return
@@ -1126,16 +1141,22 @@ class App:
             # announces the model (served_name: the last two folders) on /policy/model. Ready means that.
             deadline = time.time() + SERVER_LOAD
             while name not in self.robot.models_announced:
+                if gen != self._session_gen:
+                    return
                 if time.time() > deadline:
                     raise RuntimeError(f'the server did not announce {name} within {SERVER_LOAD:.0f} s')
                 time.sleep(0.5)
+            if gen != self._session_gen:
+                return
             self.load_seconds = time.time() - self.load_started
             self.server_up = True
         except Exception as e:  # shown on the head screen and in the window; the one served before stays
-            self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
-            self.selector.serving, self.selector.previous = self.selector.previous, None
+            if gen == self._session_gen:
+                self.note = f'model {m} failed: {str(e).splitlines()[-1][:60] if str(e) else type(e).__name__}'
+                self.selector.serving, self.selector.previous = self.selector.previous, None
         finally:
-            self.loading = self.swapping = None
+            if gen == self._session_gen:
+                self.loading = self.swapping = None
 
     def swap(self, remote, name):
         """Hand checkpoint `remote` (a path on the server's machine) to the running server (inference.swap); True
