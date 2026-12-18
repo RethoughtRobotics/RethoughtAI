@@ -44,7 +44,9 @@ uv run record record configs/baxter.yaml --session MyTask
 
 Episodes are started, stopped, saved, or discarded using the VR thumbstick or robot buttons. See [src/recorder](src/recorder/README.md).
 
-### 3. Adapt (Export to LeRobot v3)
+### 3. Adapt (Export to LeRobot v3 and Push to Hugging Face)
+
+Export a recorded session to a LeRobot v3 dataset:
 
 ```bash
 uv run adapt lerobot recorder/data/MyTask \
@@ -52,7 +54,26 @@ uv run adapt lerobot recorder/data/MyTask \
     --labels measured --lead 6 --gripper \
     --repo-id <user>/MyTask \
     --task "<task description>"
-uv run adapt push datasets/MyTask --repo-id <user>/MyTask
+```
+
+Push the exported dataset to Hugging Face Hub (one-time login with `uv run hf auth login`; `adapt push` uses resumable `hf upload-large-folder` and tags the commit with the LeRobot format version so `LeRobotDataset` can load it directly):
+
+```bash
+uv run hf auth login
+uv run adapt push datasets/MyTask --repo-id <user>/MyTask            # private by default
+uv run adapt push datasets/MyTask --repo-id <user>/MyTask --public   # public dataset
+```
+
+Datasets exported during `scripts/live_train` live in `recorder/data/datasets/<Session>_measured_lead6_inpainted` (and `..._rollouts_measured_lead6_inpainted`) and can be pushed the same way:
+
+```bash
+uv run adapt push recorder/data/datasets/MyTask_measured_lead6_inpainted --repo-id <user>/MyTask
+```
+
+Download a dataset back from the Hub:
+
+```bash
+uv run hf download <user>/MyTask --repo-type dataset --local-dir datasets/MyTask
 ```
 
 `configs/baxter.yaml` defines raw camera topics for low-latency inference and optional `export_topic` / `export_time: capture` topics for inpainted training frames. See [src/adapter](src/adapter/README.md).

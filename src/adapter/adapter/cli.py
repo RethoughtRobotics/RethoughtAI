@@ -238,9 +238,8 @@ def push(dataset, repo_id, private, collection):
 
     \b
     Example:
-      adapt push datasets/CupToContainer --repo-id andnetdeboer/CupToContainer \\
-          --collection andnetdeboer/rethoughtai-6ac6adec399ec52e90e21556
-    Pull it back with: hf download andnetdeboer/CupToContainer --repo-type dataset --local-dir DIR
+      adapt push datasets/MyTask --repo-id <user>/MyTask --public
+    Pull it back with: hf download <user>/MyTask --repo-type dataset --local-dir DIR
     """
     import os
     import shutil
@@ -277,7 +276,7 @@ def push(dataset, repo_id, private, collection):
         api.create_tag(repo_id, tag=CODEBASE_VERSION, revision=head, repo_type='dataset')
     if collection:
         api.add_collection_item(collection, item_id=repo_id, item_type='dataset', exists_ok=True)
-    click.echo(f'Done -> https://huggingface.co/datasets/{repo_id} (tag {CODEBASE_VERSION})')
+    click.echo(f'Done: https://huggingface.co/datasets/{repo_id} (tag {CODEBASE_VERSION})')
 
 
 @main.command()
